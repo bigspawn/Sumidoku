@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use common::{TestApp, base_config, imgreq_wasm_path, install_fixture_source, mutation_wasm_path, request, request_full};
 use std::sync::{Arc, Mutex};
-use sumidoku_server::build_app;
+use common::build_app_ready as build_app;
 
 // 1x1 transparent PNG, the mock image-host payload
 const PNG: &[u8] = &[

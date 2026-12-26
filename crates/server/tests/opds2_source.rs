@@ -13,7 +13,7 @@ use axum::routing::get;
 use common::{TestApp, base_config, request, request_full};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use sumidoku_server::build_app;
+use common::build_app_ready as build_app;
 
 const PAGE_0: &[u8] = b"v2-page-0";
 const PAGE_1: &[u8] = b"v2-page-1";

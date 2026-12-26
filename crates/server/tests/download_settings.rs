@@ -76,7 +76,7 @@ async fn download_concurrency_rejects_zero_and_normalizes_stored_zero() {
 	let mut config = common::base_config(&tmp);
 	config.download_concurrency = 0;
 	let db_path = tmp.path().join("test.db");
-	let app = sumidoku_server::build_app(config).await.expect("build app");
+	let app = common::build_app_ready(config).await.expect("build app");
 
 	let (status, settings) = request(&app, "GET", "/api/v1/settings", None).await;
 	assert_eq!(status, StatusCode::OK);

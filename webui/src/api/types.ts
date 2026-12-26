@@ -348,6 +348,15 @@ export type Download = {
 	updatedAt: number;
 };
 
+export type DownloadQueueSummary = {
+	running: boolean;
+	queued: number;
+	downloading: number;
+	paused: number;
+	error: number;
+	finished: number;
+};
+
 export type DownloadSettings = {
 	autoDownloadNewChapters: boolean;
 	autoDownloadLimit: number;
@@ -849,6 +858,23 @@ export type RecentEntry = {
 export type RecentPage = {
 	entries: Array<RecentEntry>;
 	hasNextPage: boolean;
+};
+
+export type ReconcileResult = {
+	chapters: number;
+};
+
+export type ReconcileStatus = {
+	status: "idle" | "running" | "completed" | "failed" | "cancelled";
+	generation: number;
+	total: number;
+	processed: number;
+	startedAt: number | null;
+	finishedAt: number | null;
+	durationMs: number | null;
+	error: string | null;
+	result: ReconcileResult | null;
+	cancelRequested: boolean;
 };
 
 export type RegisterInternalRequest = RegisterOpdsInstance | RegisterLocalInstance;

@@ -7,6 +7,9 @@
     "hoursAgo_other": "Hace {{count}} horas",
     "daysAgo_one": "Hace {{count}} día",
     "daysAgo_other": "Hace {{count}} días",
+    "durationSeconds": "{{seconds}} s",
+    "durationMinutes": "{{minutes}} min {{seconds}} s",
+    "durationHours": "{{hours}} h {{minutes}} min",
     "status": {
       "ongoing": "En publicación",
       "completed": "Completado",

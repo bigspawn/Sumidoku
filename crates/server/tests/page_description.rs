@@ -13,7 +13,7 @@ use common::{TestApp, base_config, connect_db, install_fixture_source, pagedesc_
 use serde_json::json;
 use std::io::Cursor;
 use std::time::{Duration, Instant};
-use sumidoku_server::build_app;
+use common::build_app_ready as build_app;
 
 async fn pagedesc_app() -> TestApp {
 	let tmp = tempfile::tempdir().expect("tempdir");

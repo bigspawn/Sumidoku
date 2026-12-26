@@ -12,7 +12,7 @@ use axum::routing::get;
 use common::{TestApp, base_config, request, request_full, request_with_headers, source_by_key};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use sumidoku_server::build_app;
+use common::build_app_ready as build_app;
 
 const PSE_PAGE_0: &[u8] = b"pse-page-0";
 const PSE_PAGE_1: &[u8] = b"pse-page-1";

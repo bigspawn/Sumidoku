@@ -75,10 +75,34 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn shutdown_signal(mut shutdown_rx: watch::Receiver<bool>) {
-	tokio::select! {
-		_ = tokio::signal::ctrl_c() => {},
-		// the channel only ever carries `true`, so any change is a stop request
-		_ = shutdown_rx.changed() => {},
+	#[cfg(unix)]
+	{
+		match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+			Ok(mut terminate) => {
+				tokio::select! {
+					_ = tokio::signal::ctrl_c() => {},
+					_ = terminate.recv() => {},
+					// the channel only ever carries `true`, so any change is a stop request
+					_ = shutdown_rx.changed() => {},
+				}
+			}
+			Err(error) => {
+				tracing::warn!(%error, "failed to install SIGTERM handler; falling back to SIGINT only");
+				tokio::select! {
+					_ = tokio::signal::ctrl_c() => {},
+					// the channel only ever carries `true`, so any change is a stop request
+					_ = shutdown_rx.changed() => {},
+				}
+			}
+		}
+	}
+	#[cfg(not(unix))]
+	{
+		tokio::select! {
+			_ = tokio::signal::ctrl_c() => {},
+			// the channel only ever carries `true`, so any change is a stop request
+			_ = shutdown_rx.changed() => {},
+		}
 	}
 	tracing::info!("shutting down");
 }

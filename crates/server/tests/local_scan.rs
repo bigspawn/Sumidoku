@@ -7,7 +7,7 @@ mod common;
 use axum::http::StatusCode;
 use common::{TestApp, base_config, request, source_by_key};
 use serde_json::{Value, json};
-use sumidoku_server::build_app;
+use common::build_app_ready as build_app;
 use sumidoku_server::config::Config;
 
 fn write_page(dir: &std::path::Path, name: &str, bytes: &[u8]) {

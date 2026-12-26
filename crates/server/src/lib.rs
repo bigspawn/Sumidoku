@@ -41,6 +41,14 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 
 pub async fn build_app(config: Config) -> Result<Router, Error> {
+	Ok(build_app_with_state(config).await?.0)
+}
+
+/// Builds the router together with the shared state so callers that must mutate the database or
+/// cache directories deterministically can await background startup reconciliation first.
+pub async fn build_app_with_state(
+	config: Config,
+) -> Result<(Router, std::sync::Arc<state::AppState>), Error> {
 	std::fs::create_dir_all(&config.covers_dir)?;
 	std::fs::create_dir_all(&config.downloads_dir)?;
 	std::fs::create_dir_all(config.sources_dir())?;
@@ -52,13 +60,9 @@ pub async fn build_app(config: Config) -> Result<Router, Error> {
 	let state = state::AppState::new(pool, config, defaults_tx, cookie_tx);
 	std::fs::create_dir_all(state.config.page_blobs_dir())?;
 	std::fs::create_dir_all(state.config.config_dir.join("opds-cbz"))?;
-	cache::reconcile_all(
-		&state.pool,
-		&state.config.page_blobs_dir(),
-		&state.config.config_dir.join("opds-cbz"),
-	)
-	.await
-	.map_err(|error| Error::Local(error.message().to_string()))?;
+	// Held until the background reconciliation task starts, so downloads, cache sweeps and
+	// readers spawned during assembly cannot observe half-reconciled accounting.
+	let reconcile_lease = state.chapter_cache_gate.clone().write_owned().await;
 	{
 		let cache_state = state.clone();
 		tokio::spawn(async move {
@@ -83,6 +87,7 @@ pub async fn build_app(config: Config) -> Result<Router, Error> {
 	assert!(state.events.set(event_hub.clone()).is_ok());
 	event_hub.forward_downloads(downloads.clone());
 	event_hub.forward_update(updater.clone());
+	event_hub.forward_reconcile(state.reconcile.clone());
 	let tasks = task::TaskManager::new(&state);
 	assert!(state.tasks.set(tasks.clone()).is_ok());
 	event_hub.forward_tasks(tasks.clone());
@@ -138,6 +143,23 @@ pub async fn build_app(config: Config) -> Result<Router, Error> {
 			tracing::info!("current RSS unreadable on this platform; RSS monitor disabled");
 		}
 	}
+	{
+		let reconcile_state = state.clone();
+		let mut guard = match state.reconcile.try_start().await {
+			Ok(Ok(guard)) => guard,
+			Ok(Err(_)) => {
+				return Err(Error::Local(
+					"chapter cache reconciliation is already running during startup".into(),
+				));
+			}
+			Err(error) => return Err(Error::Local(error.message().to_string())),
+		};
+		guard.hold_lease(reconcile_lease);
+		guard.mark_startup(state.clone());
+		tokio::spawn(async move {
+			cache::run_reconcile(reconcile_state, guard).await;
+		});
+	}
 	let app = api::router(state.clone());
 	let trace = TraceLayer::new_for_http()
 		.make_span_with(|request: &Request| {
@@ -148,7 +170,7 @@ pub async fn build_app(config: Config) -> Result<Router, Error> {
 			)
 		})
 		.on_response(DefaultOnResponse::new().level(tracing::Level::INFO));
-	Ok(webui_fallback(app, &state.config.webui_dir).layer(trace))
+	Ok((webui_fallback(app, &state.config.webui_dir).layer(trace), state))
 }
 
 fn webui_fallback(app: Router, webui_dir: &std::path::Path) -> Router {

@@ -61,7 +61,19 @@ test('shares one EventSource and dispatches only to the matching event handlers'
 	const update = { type: 'job', status: 'running', mangaId: 3 };
 	instances[0].emit('download', JSON.stringify(download));
 	instances[0].emit('update', JSON.stringify(update));
-	instances[0].emit('snapshot', JSON.stringify({ type: 'snapshot' }));
+	const idleReconcile = {
+		status: 'idle',
+		generation: 0,
+		total: 0,
+		processed: 0,
+		startedAt: null,
+		finishedAt: null,
+		durationMs: null,
+		error: null,
+		result: null,
+		cancelRequested: false
+	};
+	instances[0].emit('snapshot', JSON.stringify({ type: 'snapshot', reconcile: idleReconcile }));
 	assert.deepEqual(downloads, [download, download]);
 	assert.deepEqual(updates, [update]);
 

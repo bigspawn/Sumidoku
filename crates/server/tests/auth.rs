@@ -4,7 +4,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use common::*;
 use serde_json::{Value, json};
-use sumidoku_server::build_app;
+use common::build_app_ready as build_app;
 
 const PASSWORD: &str = "secret";
 
@@ -39,6 +39,25 @@ async fn auth_disabled_by_default() {
 	// with no password configured the site is fully open (compatibility contract)
 	let (status, _) = request(&app.app, "GET", "/api/v1/sources", None).await;
 	assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn new_cache_and_download_endpoints_require_authentication() {
+	let (app, _tmp) = password_app().await;
+	for (method, path) in [
+		("GET", "/api/v1/cache/chapters/reconcile"),
+		("POST", "/api/v1/cache/chapters/reconcile"),
+		("POST", "/api/v1/cache/chapters/reconcile/cancel"),
+		("GET", "/api/v1/downloads/summary"),
+	] {
+		let (status, body) = request(&app, method, path, None).await;
+		assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+		assert_eq!(
+			body,
+			json!({"error": {"code": "unauthorized", "message": "authentication required"}}),
+			"{method} {path}"
+		);
+	}
 }
 
 #[tokio::test]

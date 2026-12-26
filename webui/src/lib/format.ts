@@ -53,6 +53,16 @@ export function relativeTime(v: number | string | null | undefined): string {
 	return formatDate(ms);
 }
 
+export function formatDuration(ms: number): string {
+	const totalSeconds = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
+	const hours = Math.floor(totalSeconds / 3600);
+	const minutes = Math.floor((totalSeconds % 3600) / 60);
+	const seconds = totalSeconds % 60;
+	if (hours > 0) return i18n.t('format.durationHours', { hours, minutes });
+	if (minutes > 0) return i18n.t('format.durationMinutes', { minutes, seconds });
+	return i18n.t('format.durationSeconds', { seconds });
+}
+
 const STATUS_KEYS: Record<string, string> = {
 	ongoing: 'format.status.ongoing',
 	completed: 'format.status.completed',

@@ -339,7 +339,7 @@ async fn oauth_login_persists_across_server_restart() {
 
 	// first boot: run start → complete to the end, token persisted
 	{
-		let app = sumidoku_server::build_app(common::base_config(&tmp))
+		let app = common::build_app_ready(common::base_config(&tmp))
 			.await
 			.expect("build app");
 		install_oauth_source(&tmp);
@@ -361,7 +361,7 @@ async fn oauth_login_persists_across_server_restart() {
 
 	// second boot (same data directory, simulating a process restart): setting values are read back from
 	// the DB, and the lazily loaded new instance must also backfill the login state from the DB
-	let app = sumidoku_server::build_app(common::base_config(&tmp))
+	let app = common::build_app_ready(common::base_config(&tmp))
 		.await
 		.expect("build app");
 	let id = source_id_by_key(&app, "en.oauth").await;

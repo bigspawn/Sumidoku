@@ -4,6 +4,9 @@
     "minutesAgo_other": "{{count}}分前",
     "hoursAgo_other": "{{count}}時間前",
     "daysAgo_other": "{{count}}日前",
+    "durationSeconds": "{{seconds}}秒",
+    "durationMinutes": "{{minutes}}分{{seconds}}秒",
+    "durationHours": "{{hours}}時間{{minutes}}分",
     "status": {
       "ongoing": "連載中",
       "completed": "完結",

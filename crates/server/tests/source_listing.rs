@@ -13,7 +13,7 @@ use common::{
 	listing_wasm_path, request,
 };
 use serde_json::json;
-use sumidoku_server::build_app;
+use common::build_app_ready as build_app;
 
 /// App with two sources: the listing echo source (with listings and a config section) + the baseurl control source (no config section)
 async fn listing_app() -> TestApp {

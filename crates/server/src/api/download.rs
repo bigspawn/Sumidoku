@@ -5,7 +5,7 @@ use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -121,6 +121,50 @@ pub async fn list_downloads(
 ) -> ApiResult<Json<Value>> {
 	let manager = state.downloads();
 	Ok(Json(json!(download_entries(&state, &manager, user.id).await?)))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadQueueSummary {
+	pub running: bool,
+	pub queued: i64,
+	pub downloading: i64,
+	pub paused: i64,
+	pub error: i64,
+	pub finished: i64,
+}
+
+pub async fn downloads_summary(
+	State(state): State<Arc<AppState>>,
+	Extension(user): Extension<crate::auth::AuthUser>,
+) -> ApiResult<Json<DownloadQueueSummary>> {
+	let rows: Vec<(String, i64)> = sqlx::query_as(
+		"SELECT status, COUNT(*) FROM download
+		 WHERE user_id = ? AND dismissed_at IS NULL
+		 GROUP BY status",
+	)
+	.bind(user.id)
+	.fetch_all(&state.pool)
+	.await?;
+	let mut summary = DownloadQueueSummary {
+		running: state.downloads().is_running(),
+		queued: 0,
+		downloading: 0,
+		paused: 0,
+		error: 0,
+		finished: 0,
+	};
+	for (status, count) in rows {
+		match status.as_str() {
+			"queued" => summary.queued = count,
+			"downloading" => summary.downloading = count,
+			"paused" => summary.paused = count,
+			"error" => summary.error = count,
+			"finished" => summary.finished = count,
+			_ => {}
+		}
+	}
+	Ok(Json(summary))
 }
 
 pub async fn start_downloads(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {

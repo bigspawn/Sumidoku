@@ -3,7 +3,7 @@ mod common;
 use axum::http::StatusCode;
 use common::{TestApp, base_config, connect_db, fixture_dir, request};
 use serde_json::json;
-use sumidoku_server::build_app;
+use common::build_app_ready as build_app;
 
 async fn app_with_interval(update_interval_hours: u64) -> TestApp {
 	let tmp = tempfile::tempdir().expect("tempdir");

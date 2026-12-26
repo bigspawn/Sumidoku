@@ -779,7 +779,8 @@ mod tests {
 			..Config::default()
 		};
 		config.apply_file(file);
-		let app = crate::build_app(config).await.expect("build app");
+		let (app, state) = crate::build_app_with_state(config).await.expect("build app");
+		state.wait_for_startup_reconcile().await;
 		let request = axum::http::Request::builder()
 			.method("GET")
 			.uri("/api/v1/sources")

@@ -2,7 +2,7 @@ mod common;
 
 use axum::http::{StatusCode, header};
 use common::{TestApp, request, request_full, test_app};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
@@ -135,6 +135,17 @@ fn document_describes_shared_contracts() {
 	assert_eq!(events["x-sse"]["capacity"], 1024);
 	assert_eq!(events["security"], serde_json::json!([{"bearerAuth": []}, {"sessionCookie": []}]));
 	assert!(document["components"]["schemas"]["EventSnapshot"]["allOf"].is_array());
+	let snapshot = &document["components"]["schemas"]["EventSnapshot"]["allOf"][1];
+	assert!(snapshot["properties"]["reconcile"].is_object());
+	assert!(snapshot["required"].as_array().expect("snapshot required").contains(&json!("reconcile")));
+	let reconcile = &document["components"]["schemas"]["ReconcileStatus"];
+	assert!(reconcile["required"].as_array().expect("reconcile required").contains(&json!("generation")));
+	assert_eq!(reconcile["properties"]["generation"]["type"], "integer");
+	assert_eq!(reconcile["properties"]["generation"]["minimum"], 0);
+	assert!(document["paths"]["/api/v1/cache/chapters/reconcile"]["get"].is_object());
+	assert!(document["paths"]["/api/v1/cache/chapters/reconcile"]["post"].is_object());
+	assert!(document["paths"]["/api/v1/cache/chapters/reconcile/cancel"]["post"].is_object());
+	assert!(document["paths"]["/api/v1/downloads/summary"]["get"].is_object());
 }
 
 #[test]

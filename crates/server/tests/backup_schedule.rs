@@ -7,7 +7,8 @@ use sqlx::SqlitePool;
 use std::path::Path;
 use std::time::Duration;
 use sumidoku_server::backup::{BackupScheduler, backups_dir, list_backup_files, prune};
-use sumidoku_server::{build_app, db};
+use sumidoku_server::db;
+use common::build_app_ready as build_app;
 
 async fn set_setting(pool: &SqlitePool, key: &str, value: Value) {
 	sqlx::query(

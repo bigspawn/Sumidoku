@@ -1,8 +1,9 @@
 use crate::error::Error;
 use sqlx::SqlitePool;
 use sqlx::migrate::{MigrateError, Migrator};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use std::str::FromStr;
+use std::time::Duration;
 
 /// Only reviewed historical artifacts belong here; deriving aliases from migration text would also accept
 /// unreviewed edits.
@@ -128,9 +129,13 @@ pub async fn create_pool(database_url: &str) -> Result<SqlitePool, Error> {
 	{
 		std::fs::create_dir_all(parent)?;
 	}
+	// WAL lets readers proceed during writes; NORMAL drops the per-commit fsync and the 30s busy timeout
+	// absorbs write-lock contention between queued downloads and UI requests.
 	let options = SqliteConnectOptions::from_str(database_url)?
 		.create_if_missing(true)
 		.journal_mode(SqliteJournalMode::Wal)
+		.synchronous(SqliteSynchronous::Normal)
+		.busy_timeout(Duration::from_secs(30))
 		.foreign_keys(true);
 	let pool = SqlitePoolOptions::new().connect_with(options).await?;
 	let migrator = sqlx::migrate!("./migrations");
@@ -164,6 +169,30 @@ pub async fn begin_write(
 #[cfg(test)]
 mod tests {
 	use super::SqlitePool;
+
+	#[tokio::test]
+	async fn pool_connections_wait_30s_and_use_normal_synchronous() {
+		let tmp = tempfile::tempdir().expect("tmp");
+		let url = format!("sqlite://{}/pragmas.db?mode=rwc", tmp.path().display());
+		let pool = super::create_pool(&url).await.expect("pool");
+		let mut conns = Vec::new();
+		for _ in 0..3 {
+			conns.push(pool.acquire().await.expect("connection"));
+		}
+		for mut conn in conns {
+			let busy_timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+				.fetch_one(&mut *conn)
+				.await
+				.expect("busy_timeout");
+			let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+				.fetch_one(&mut *conn)
+				.await
+				.expect("synchronous");
+			assert_eq!(busy_timeout, 30_000);
+			assert_eq!(synchronous, 1);
+		}
+		pool.close().await;
+	}
 
 	/// Existing databases reject changed migration bytes unless their exact old checksum is registered.
 	/// Pin the canonical SHA-384 for every shipped file; new migrations append a pin.
@@ -303,6 +332,33 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn migration_38_indexes_download_summary() {
+		let tmp = tempfile::tempdir().expect("tempdir");
+		let url = format!("sqlite://{}/summary.db?mode=rwc", tmp.path().display());
+		let pool = super::create_pool(&url).await.expect("migrated database");
+		let index_count: i64 = sqlx::query_scalar(
+			"SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'download_user_summary_idx'",
+		)
+		.fetch_one(&pool)
+		.await
+		.expect("index lookup");
+		assert_eq!(index_count, 1);
+		let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+			"EXPLAIN QUERY PLAN SELECT status, COUNT(*) FROM download \
+			 WHERE user_id = ? AND dismissed_at IS NULL GROUP BY status",
+		)
+		.bind(1)
+		.fetch_all(&pool)
+		.await
+		.expect("query plan");
+		assert!(
+			plan.iter().any(|(_, _, _, detail)| detail.contains("download_user_summary_idx")),
+			"summary query must use the per-user index: {plan:?}"
+		);
+		pool.close().await;
+	}
+
+	#[tokio::test]
 	async fn migration_32_moves_server_state_and_the_origin_trigger() {
 		use sqlx::migrate::Migrate;
 		use std::str::FromStr;
@@ -436,6 +492,7 @@ mod tests {
 			(35, "83C7B7BB45284084A4305B10D5887CDCFE5892EFAD4E0A36731E90600E7D928837BDBEE52F6D67DB3061DC3B83219AD1"),
 			(36, "434D2F610FDEEA4E8AA51D921390701ED5258A3AA2BF34433508170BE2058DD585E91D11DE47D99614A62606291F8979"),
 			(37, "FC15CAF9D09E656B98C3C0442A6AD252D7E6A706F992F198024D870CC05436C11BBEB1F3A52A1A3ACD0206680EE58FEF"),
+			(38, "BFDD0EDACF6FF5229232A79F334D9C1ADEFE73C7728ECD84277C74C3B0D43DC795E6A50995E1B8B7BC650727107BC388"),
 		];
 		let migrator = sqlx::migrate!("./migrations");
 		assert_eq!(

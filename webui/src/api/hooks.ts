@@ -7,6 +7,11 @@ import {
 } from '@tanstack/react-query';
 import type { InfiniteData } from '@tanstack/react-query';
 import { ApiError, api, apiStream } from './client';
+import type { DownloadQueueSummary, ReconcileStatus } from './types';
+import {
+	mergeReconcileStatus,
+	reconcileTerminalKey
+} from '../pages/settings/chapterCacheReconcileModel';
 import type {
 	AidokuImportResponse,
 	ApiKeyCreated,
@@ -98,6 +103,8 @@ export const qk = {
 	whoami: ['whoami'] as const,
 	apiKeys: ['api-keys'] as const,
 	chapterCache: ['chapter-cache'] as const,
+	reconcile: ['chapter-cache-reconcile'] as const,
+	downloadSummary: ['downloads', 'summary'] as const,
 	coverCache: ['cover-cache'] as const,
 	tasks: ['tasks'] as const,
 	localTrash: ['local-trash'] as const
@@ -674,19 +681,60 @@ export function subscribeTaskEvents(qc: QueryClient): () => void {
 	});
 }
 
+function invalidateReconciledData(qc: QueryClient) {
+	void qc.invalidateQueries({ queryKey: ['chapter'] });
+	void qc.invalidateQueries({ queryKey: qk.chapterCache });
+}
+
+const invalidatedReconcileTerminals = new WeakMap<QueryClient, string>();
+
+/** Merge a reconcile snapshot into the cache and invalidate chapter views once per terminal result. */
+function applyReconcileStatusToCache(
+	qc: QueryClient,
+	incoming: ReconcileStatus,
+	invalidateOnTerminal = true
+) {
+	const merged = mergeReconcileStatus(qc.getQueryData<ReconcileStatus>(qk.reconcile), incoming);
+	qc.setQueryData(qk.reconcile, merged);
+	const terminalKey = reconcileTerminalKey(merged);
+	if (!terminalKey) return;
+	const alreadyInvalidated = invalidatedReconcileTerminals.get(qc) === terminalKey;
+	invalidatedReconcileTerminals.set(qc, terminalKey);
+	if (invalidateOnTerminal && !alreadyInvalidated) invalidateReconciledData(qc);
+}
+
 /** Refresh cache revisions when a download finishes or an SSE snapshot/reconnect may have skipped it. */
 export function subscribeChapterCacheEvents(qc: QueryClient): () => void {
 	const revalidateCacheState = () => {
-		void qc.invalidateQueries({ queryKey: ['chapter'] });
-		void qc.invalidateQueries({ queryKey: qk.chapterCache });
+		invalidateReconciledData(qc);
+		void qc.invalidateQueries({ queryKey: qk.reconcile });
+		void qc.invalidateQueries({ queryKey: qk.downloadSummary });
 	};
 	const unsubscribeDownload = sse.on('download', (data) => {
 		const event = data as Partial<DownloadChapterEvent>;
+		if (event.type !== 'progress') void qc.invalidateQueries({ queryKey: qk.downloadSummary });
 		if (event.type !== 'finished' || !Number.isSafeInteger(event.chapterId)) return;
 		void qc.invalidateQueries({ queryKey: ['chapter', event.chapterId, 'pages'] });
 		void qc.invalidateQueries({ queryKey: qk.chapterCache });
 	});
-	const unsubscribeSnapshot = sse.on('snapshot', revalidateCacheState);
+	const unsubscribeRunning = sse.on('running', () => {
+		void qc.invalidateQueries({ queryKey: qk.downloadSummary });
+	});
+	const unsubscribeReconcile = sse.on('reconcile', (data) => {
+		const status = data as Partial<ReconcileStatus>;
+		if (!status || typeof status.status !== 'string') return;
+		applyReconcileStatusToCache(qc, status as ReconcileStatus);
+	});
+	const unsubscribeSnapshot = sse.on('snapshot', (data) => {
+		const snapshot = data as { reconcile?: ReconcileStatus } | null;
+		// A snapshot is the server's authoritative state after reconnect, restart or a restored DB:
+		// replace the cached status even if its generation is lower than what this client saw before.
+		if (snapshot?.reconcile) {
+			qc.setQueryData(qk.reconcile, snapshot.reconcile);
+			invalidatedReconcileTerminals.delete(qc);
+		}
+		revalidateCacheState();
+	});
 	let wasOnline = false;
 	const unsubscribeStatus = sse.onStatus((online) => {
 		if (online && !wasOnline) revalidateCacheState();
@@ -694,6 +742,8 @@ export function subscribeChapterCacheEvents(qc: QueryClient): () => void {
 	});
 	return () => {
 		unsubscribeDownload();
+		unsubscribeRunning();
+		unsubscribeReconcile();
 		unsubscribeSnapshot();
 		unsubscribeStatus();
 	};
@@ -1009,6 +1059,66 @@ export function useChapterCacheStats() {
 	return useQuery({
 		queryKey: qk.chapterCache,
 		queryFn: () => api<ChapterCacheStats>('/cache/chapters')
+	});
+}
+
+/** Merge one poll response and invalidate chapter views once per terminal result */
+export async function fetchChapterCacheReconcileStatus(
+	client: QueryClient
+): Promise<ReconcileStatus> {
+	const status = await api<ReconcileStatus>('/cache/chapters/reconcile');
+	const merged = mergeReconcileStatus(
+		client.getQueryData<ReconcileStatus>(qk.reconcile),
+		status
+	);
+	const terminalKey = reconcileTerminalKey(merged);
+	if (terminalKey && invalidatedReconcileTerminals.get(client) !== terminalKey) {
+		invalidatedReconcileTerminals.set(client, terminalKey);
+		invalidateReconciledData(client);
+	}
+	return merged;
+}
+
+/** Polls every 2s only while a run is active; SSE reconcile events update the cache in between */
+export function useChapterCacheReconcileStatus() {
+	return useQuery({
+		queryKey: qk.reconcile,
+		queryFn: ({ client }) => fetchChapterCacheReconcileStatus(client),
+		staleTime: 0,
+		refetchInterval: (query) =>
+			query.state.data?.status === 'running' ? 2000 : false,
+		refetchOnWindowFocus: true,
+		refetchOnReconnect: true
+	});
+}
+
+export function useTriggerChapterCacheReconcile() {
+	const qc = useQueryClient();
+	return useMutation({
+		mutationFn: () =>
+			api<ReconcileStatus>('/cache/chapters/reconcile', { method: 'POST' }),
+		onSuccess: (status) => applyReconcileStatusToCache(qc, status)
+	});
+}
+
+export function useCancelChapterCacheReconcile() {
+	const qc = useQueryClient();
+	return useMutation({
+		mutationFn: () =>
+			api<ReconcileStatus>('/cache/chapters/reconcile/cancel', { method: 'POST' }),
+		onSuccess: (status) => applyReconcileStatusToCache(qc, status)
+	});
+}
+
+export function useDownloadQueueSummary() {
+	return useQuery({
+		queryKey: qk.downloadSummary,
+		queryFn: () => api<DownloadQueueSummary>('/downloads/summary', { silent: true }),
+		staleTime: 0,
+		retry: false,
+		refetchInterval: 5000,
+		refetchOnWindowFocus: true,
+		refetchOnReconnect: true
 	});
 }
 

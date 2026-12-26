@@ -6,7 +6,7 @@ use common::{base_config, connect_db, request, request_with_headers, test_app};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use std::path::PathBuf;
-use sumidoku_server::build_app;
+use common::build_app_ready as build_app;
 
 struct Peer {
 	app: Router,

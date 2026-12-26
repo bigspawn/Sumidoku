@@ -83,7 +83,11 @@ pub struct AppState {
 	pub tracker: tokio::sync::OnceCell<Arc<crate::tracker::TrackerServices>>,
 	pub tracker_tx: tokio::sync::OnceCell<crate::tracker::sync::TrackerSyncSender>,
 	/// Readers, materializers and packagers hold a read lease; cache clearing holds the write lease.
-	pub chapter_cache_gate: RwLock<()>,
+	pub chapter_cache_gate: std::sync::Arc<RwLock<()>>,
+	pub reconcile: std::sync::Arc<crate::cache::ReconcileJob>,
+	/// Flips to `true` once the startup chapter-cache reconciliation task has released the gate,
+	/// whether it succeeded or failed; `watch` lets late waiters observe completion race-free.
+	startup_reconcile: tokio::sync::watch::Sender<bool>,
 	/// Per-chapter operations serialize refresh, image reads and whole-chapter packaging without
 	/// blocking unrelated chapters behind one slow source.
 	chapter_cache_locks: tokio::sync::Mutex<HashMap<i64, std::sync::Weak<RwLock<()>>>>,
@@ -202,6 +206,8 @@ impl AppState {
 		let policy = SumidokuNetPolicy::from_config(&config);
 		let http = RoutedClients::new(policy.clone());
 		let auth = crate::auth::AuthState::new(config.effective_username());
+		let (startup_reconcile, _) = tokio::sync::watch::channel(false);
+		let reconcile = crate::cache::ReconcileJob::new(pool.clone());
 		Arc::new(Self {
 			pool,
 			config,
@@ -219,7 +225,9 @@ impl AppState {
 			tasks: tokio::sync::OnceCell::new(),
 			tracker: tokio::sync::OnceCell::new(),
 			tracker_tx: tokio::sync::OnceCell::new(),
-			chapter_cache_gate: RwLock::new(()),
+			chapter_cache_gate: std::sync::Arc::new(RwLock::new(())),
+			reconcile,
+			startup_reconcile,
 			chapter_cache_locks: tokio::sync::Mutex::new(HashMap::new()),
 			chapter_cache_builds: tokio::sync::Mutex::new(HashMap::new()),
 			chapter_cache_collect: tokio::sync::Mutex::new(()),
@@ -234,6 +242,19 @@ impl AppState {
 			.get()
 			.expect("download manager installed")
 			.clone()
+	}
+
+	/// Marks the startup cache reconciliation finished; callers that mutate the database or
+	/// cache directories directly can await [`Self::wait_for_startup_reconcile`] first.
+	pub(crate) fn complete_startup_reconcile(&self) {
+		let _ = self.startup_reconcile.send_replace(true);
+	}
+
+	/// Resolves once startup reconciliation has finished and released the cache gate. Safe to
+	/// call before or after completion; a late waiter observes the already-stored flag.
+	pub async fn wait_for_startup_reconcile(&self) {
+		let mut done = self.startup_reconcile.subscribe();
+		let _ = done.wait_for(|finished| *finished).await;
 	}
 
 	pub fn events(&self) -> Arc<crate::events::EventHub> {

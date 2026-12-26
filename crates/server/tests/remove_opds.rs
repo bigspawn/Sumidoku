@@ -1,7 +1,7 @@
 mod common;
 
 use common::{base_config, request};
-use sumidoku_server::build_app;
+use common::build_app_ready as build_app;
 
 #[tokio::test]
 async fn removed_external_opds_routes_return_404_instead_of_the_spa() {

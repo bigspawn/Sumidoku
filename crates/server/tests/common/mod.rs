@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
-use sumidoku_server::build_app;
+use sumidoku_server::build_app_with_state;
 use sumidoku_server::config::Config;
 use tower::ServiceExt;
 
@@ -216,6 +216,14 @@ pub fn advance_mtime(path: &std::path::Path, previous: std::time::SystemTime) ->
 	next
 }
 
+/// Builds the app and awaits the background startup chapter-cache reconciliation, so tests that
+/// mutate the database or page blobs directly afterwards cannot race the reconciler.
+pub async fn build_app_ready(config: Config) -> Result<Router, sumidoku_server::error::Error> {
+	let (app, state) = build_app_with_state(config).await?;
+	state.wait_for_startup_reconcile().await;
+	Ok(app)
+}
+
 pub async fn test_app() -> TestApp {
 	test_app_with_sources(&[]).await
 }
@@ -234,7 +242,7 @@ pub async fn test_app_with_sources(extra: &[(&str, &str, PathBuf)]) -> TestApp {
 	}
 	let config = base_config(&tmp);
 	let db_path = tmp.path().join("test.db");
-	let app = build_app(config).await.expect("build app");
+	let app = build_app_ready(config).await.expect("build app");
 	TestApp::new(app, tmp, db_path)
 }
 

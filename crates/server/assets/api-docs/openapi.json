@@ -3279,6 +3279,33 @@
         }
       }
     },
+    "/api/v1/downloads/summary": {
+      "get": {
+        "tags": [
+          "downloads"
+        ],
+        "operationId": "getDownloadsSummary",
+        "summary": "Get the current user's download counts and manager running state",
+        "responses": {
+          "200": {
+            "description": "Download queue summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadQueueSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/downloads/start": {
       "post": {
         "tags": [
@@ -3843,7 +3870,7 @@
         ],
         "operationId": "streamEvents",
         "summary": "Stream download and library update events over SSE",
-        "description": "The stream replays retained events newer than Last-Event-ID, then sends a current snapshot, then live events. The in-memory ring retains the latest 1024 events; ring overflow or a process restart makes the snapshot authoritative. A cursor beyond the current maximum id is reset to the snapshot. Event ids are monotonically increasing and duplicate ids are suppressed. Snapshot query failures close the stream so the client can reconnect and resynchronize. A heartbeat comment is sent every 15 seconds.",
+        "description": "The stream replays retained events newer than Last-Event-ID, then sends a current snapshot, then live events. The in-memory ring retains the latest 1024 events; ring overflow or a process restart makes the snapshot authoritative. A cursor beyond the current maximum id is reset to the snapshot. Event ids are monotonically increasing and duplicate ids are suppressed. Snapshot query failures close the stream so the client can reconnect and resynchronize. Reconcile progress events are throttled to at least 1000 chapters apart while start, cancel and terminal events are always recorded. A heartbeat comment is sent every 15 seconds.",
         "security": [
           {
             "bearerAuth": []
@@ -3874,6 +3901,13 @@
               "schema": {
                 "$ref": "#/components/schemas/EventSnapshot"
               }
+            },
+            {
+              "name": "reconcile",
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileStatus"
+              },
+              "description": "Sent on trigger, cancel request, terminal transition, and throttled progress at least 1000 chapters apart."
             },
             {
               "name": "download",
@@ -5374,6 +5408,87 @@
         }
       }
     },
+    "/api/v1/cache/chapters/reconcile": {
+      "get": {
+        "tags": [
+          "cache"
+        ],
+        "operationId": "getChapterCacheReconcileStatus",
+        "summary": "Get chapter cache reconciliation job status",
+        "responses": {
+          "200": {
+            "description": "Current reconciliation status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconcileStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "cache"
+        ],
+        "operationId": "startChapterCacheReconcile",
+        "summary": "Start chapter cache reconciliation in the background",
+        "description": "Idempotent while a run is active: returns the current status instead of starting a second run. Failures are reported in the status rather than the HTTP response.",
+        "responses": {
+          "200": {
+            "description": "Current reconciliation status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconcileStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/cache/chapters/reconcile/cancel": {
+      "post": {
+        "tags": [
+          "cache"
+        ],
+        "operationId": "cancelChapterCacheReconcile",
+        "summary": "Request cooperative cancellation of chapter cache reconciliation",
+        "description": "Sets cancelRequested while a run is active, including the startup run. Cancellation is checked while waiting for the cache gate, between filesystem scan entries, after each scan phase and between upsert batches; already committed batches stay accounted and unprocessed chapters are left for the next run, while accumulated batch failures still finalize as failed. Cancelling before the gate is acquired finalizes with total and processed at zero. Idempotent on terminal status.",
+        "responses": {
+          "200": {
+            "description": "Current reconciliation status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconcileStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/cache/covers": {
       "get": {
         "tags": [
@@ -6306,6 +6421,47 @@
         "properties": {
           "running": {
             "type": "boolean"
+          }
+        }
+      },
+      "DownloadQueueSummary": {
+        "type": "object",
+        "required": [
+          "running",
+          "queued",
+          "downloading",
+          "paused",
+          "error",
+          "finished"
+        ],
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "downloading": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "paused": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "error": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "finished": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -10262,11 +10418,15 @@
           {
             "type": "object",
             "required": [
-              "updateSummary"
+              "updateSummary",
+              "reconcile"
             ],
             "properties": {
               "updateSummary": {
                 "$ref": "#/components/schemas/UpdateSummary"
+              },
+              "reconcile": {
+                "$ref": "#/components/schemas/ReconcileStatus"
               }
             }
           }
@@ -11877,6 +12037,93 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "ReconcileResult": {
+        "type": "object",
+        "required": [
+          "chapters"
+        ],
+        "properties": {
+          "chapters": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ReconcileStatus": {
+        "type": "object",
+        "required": [
+          "status",
+          "generation",
+          "total",
+          "processed",
+          "startedAt",
+          "finishedAt",
+          "durationMs",
+          "error",
+          "result",
+          "cancelRequested"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Monotonic run identifier persisted across server restarts; increments on every started reconcile run, including startup and manual triggers."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "processed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "finishedAt": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "durationMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "nullable": true
+          },
+          "error": {
+            "type": "string",
+            "nullable": true
+          },
+          "result": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReconcileResult"
+              }
+            ]
+          },
+          "cancelRequested": {
+            "type": "boolean"
           }
         }
       },
