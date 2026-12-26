@@ -79,7 +79,7 @@ pub(crate) async fn clear<'e, E: Executor<'e, Database = Sqlite>>(db: E, key: &s
 /// concurrent callers on the same database, so a restart continues after the last committed run.
 pub(crate) async fn next_reconcile_generation(pool: &SqlitePool) -> ApiResult<u64> {
 	let mut tx = crate::db::begin_write(pool).await?;
-	let current = get(&mut *tx, RECONCILE_GENERATION).await?;
+	let current = get(&mut **tx, RECONCILE_GENERATION).await?;
 	let current = match current {
 		Some(raw) => raw
 			.parse::<u64>()
@@ -93,7 +93,7 @@ pub(crate) async fn next_reconcile_generation(pool: &SqlitePool) -> ApiResult<u6
 	)
 	.bind(RECONCILE_GENERATION)
 	.bind(next.to_string())
-	.execute(&mut *tx)
+	.execute(&mut **tx)
 	.await?;
 	tx.commit().await?;
 	Ok(next)

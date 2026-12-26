@@ -361,7 +361,7 @@ async fn apply_one(pool: &SqlitePool, user_id: i64, change: WireChange) -> ApiRe
 	.bind(user_id)
 	.bind(&change.entity_kind)
 	.bind(&change.entity_key)
-	.fetch_optional(&mut *tx)
+	.fetch_optional(&mut **tx)
 	.await?;
 	if prior == Some(change.origin_sequence) {
 		return Ok(ApplyResult::new(change.origin_sequence, "duplicate"));
@@ -372,7 +372,7 @@ async fn apply_one(pool: &SqlitePool, user_id: i64, change: WireChange) -> ApiRe
 	let start_sequence: i64 = sqlx::query_scalar(
 		"SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'sync_change'), 0)",
 	)
-	.fetch_one(&mut *tx)
+	.fetch_one(&mut **tx)
 	.await?;
 	let disposition = match change.entity_kind.as_str() {
 		"manga" => apply_manga(&mut tx, start_sequence, user_id, &change).await?,
@@ -399,7 +399,7 @@ async fn apply_one(pool: &SqlitePool, user_id: i64, change: WireChange) -> ApiRe
 	.bind(&change.entity_kind)
 	.bind(&change.entity_key)
 	.bind(change.origin_sequence)
-	.execute(&mut *tx)
+	.execute(&mut **tx)
 	.await?;
 	tx.commit().await?;
 	let status = match disposition {

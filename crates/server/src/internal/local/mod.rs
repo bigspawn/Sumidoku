@@ -1297,7 +1297,7 @@ pub async fn register_instance(
 	loop {
 		let exists: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM source WHERE key = ?")
 			.bind(&key)
-			.fetch_optional(&mut *tx)
+			.fetch_optional(&mut **tx)
 			.await?;
 		if exists.is_none() {
 			break;
@@ -1321,21 +1321,21 @@ pub async fn register_instance(
 	.bind(crate::model::SOURCE_KIND_LOCAL)
 	.bind(now)
 	.bind(now)
-	.execute(&mut *tx)
+	.execute(&mut **tx)
 	.await?;
 	let source_id = result.last_insert_rowid();
 	let raw = serde_json::to_string(&DefaultValue::StringArray(dirs))?;
 	sqlx::query("INSERT INTO source_setting (source_id, key, value) VALUES (?, 'paths', ?)")
 		.bind(source_id)
 		.bind(raw)
-		.execute(&mut *tx)
+		.execute(&mut **tx)
 		.await?;
 	if let Some(oneshots) = oneshots_dir.map(str::trim) {
 		let raw = serde_json::to_string(&DefaultValue::String(oneshots.to_string()))?;
 		sqlx::query("INSERT INTO source_setting (source_id, key, value) VALUES (?, 'oneshotsDir', ?)")
 			.bind(source_id)
 			.bind(raw)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?;
 	}
 	if let Some(exclusions) = exclusions {
@@ -1345,7 +1345,7 @@ pub async fn register_instance(
 			sqlx::query("INSERT INTO source_setting (source_id, key, value) VALUES (?, 'exclusions', ?)")
 				.bind(source_id)
 				.bind(raw)
-				.execute(&mut *tx)
+				.execute(&mut **tx)
 				.await?;
 		}
 	}
@@ -1360,13 +1360,13 @@ pub async fn register_instance(
 				.bind(source_id)
 				.bind(key)
 				.bind(raw)
-				.execute(&mut *tx)
+				.execute(&mut **tx)
 				.await?;
 		}
 	}
 	let row: Option<SourceRow> = sqlx::query_as(SOURCE_ROW_SELECT)
 		.bind(source_id)
-		.fetch_optional(&mut *tx)
+		.fetch_optional(&mut **tx)
 		.await?;
 	tx.commit().await?;
 	row.ok_or_else(|| ApiError::internal("registered local source missing"))

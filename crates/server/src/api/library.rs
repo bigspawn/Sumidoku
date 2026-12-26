@@ -693,7 +693,7 @@ pub async fn delete_category(
 	let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM category WHERE id = ? AND user_id = ?)")
 		.bind(id)
 		.bind(user.id)
-		.fetch_one(&mut *tx)
+		.fetch_one(&mut **tx)
 		.await?;
 	if !exists {
 		return Err(ApiError::not_found("category not found"));

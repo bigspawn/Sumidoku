@@ -188,7 +188,7 @@ pub async fn clear_downloads(
 		 WHERE user_id = ? AND status IN ('finished', 'error') AND dismissed_at IS NULL",
 	).bind(crate::model::unix_now())
 	.bind(crate::model::unix_now())
-	.bind( user.id).execute(&mut *tx)
+	.bind( user.id).execute(&mut **tx)
 	.await?
 	.rows_affected();
 	tx.commit().await?;

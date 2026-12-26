@@ -417,12 +417,12 @@ pub async fn create_group(
 		.bind(user.id)
 		.bind(name)
 		.bind(sort_order)
-		.execute(&mut *tx)
+		.execute(&mut **tx)
 		.await?;
 	let (id,): (i64,) = sqlx::query_as("SELECT id FROM filter_group WHERE user_id = ? AND name = ?")
 		.bind(user.id)
 		.bind(name)
-		.fetch_one(&mut *tx)
+		.fetch_one(&mut **tx)
 		.await?;
 	insert_rules(&mut tx, id, &rules).await?;
 	tx.commit().await?;
@@ -472,13 +472,13 @@ pub async fn update_group(
 			.bind(name)
 			.bind(id)
 			.bind(user.id)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?;
 	}
 	if let Some(rules) = &rules {
 		sqlx::query("DELETE FROM filter_group_rule WHERE group_id = ?")
 			.bind(id)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?;
 		insert_rules(&mut tx, id, rules).await?;
 	}
@@ -519,7 +519,7 @@ pub async fn reorder_groups(
 			.bind(index as i64)
 			.bind(id)
 			.bind(user.id)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?;
 	}
 	tx.commit().await?;

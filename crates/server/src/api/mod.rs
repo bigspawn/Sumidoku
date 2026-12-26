@@ -1101,7 +1101,7 @@ async fn put_source_settings(
 			)
 			.bind(id)
 			.bind(raw)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?;
 		}
 		for (key, value) in write_keys {
@@ -1110,7 +1110,7 @@ async fn put_source_settings(
 					sqlx::query("DELETE FROM source_setting WHERE source_id = ? AND key = ?")
 						.bind(id)
 						.bind(key)
-						.execute(&mut *tx)
+						.execute(&mut **tx)
 						.await?;
 				}
 				Some(value) => {
@@ -1122,7 +1122,7 @@ async fn put_source_settings(
 					.bind(id)
 					.bind(key)
 					.bind(raw)
-					.execute(&mut *tx)
+					.execute(&mut **tx)
 					.await?;
 				}
 			}
@@ -1153,7 +1153,7 @@ async fn put_source_settings(
 			.bind(id)
 			.bind(key)
 			.bind(encoded)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?;
 		}
 		tx.commit().await?;
@@ -2132,7 +2132,7 @@ pub(crate) async fn get_pages(
 	if row.trashed_at.is_some() {
 		return Err(ApiError::not_found("chapter is in the trash"));
 	}
-	crate::cache::touch_best_effort(&state.pool, id).await;
+	crate::cache::touch_best_effort(&state, id).await;
 	// A usable finished product is authoritative even on force refresh; refresh only rebuilds
 	// source page rows when there is no product to keep the chapter usable offline.
 	let pages = if let Some(pages) = crate::download::pages_from_product(&state, id).await? {
@@ -2221,15 +2221,15 @@ pub(crate) async fn apply_settings(
 			continue;
 		}
 		let Some(definition) = crate::settings::definition(key) else {
-			crate::settings::write_value(&mut *tx, key, value).await?;
+			crate::settings::write_value(&mut **tx, key, value).await?;
 			continue;
 		};
 		if value.is_null() && definition.clears_on_null() {
-			crate::settings::remove(&mut *tx, key).await?;
+			crate::settings::remove(&mut **tx, key).await?;
 			continue;
 		}
 		definition.validate(value).map_err(ApiError::bad_request)?;
-		crate::settings::write_value(&mut *tx, key, value).await?;
+		crate::settings::write_value(&mut **tx, key, value).await?;
 	}
 	tx.commit().await?;
 	if body.contains_key("cache.chapterMaxBytes") {

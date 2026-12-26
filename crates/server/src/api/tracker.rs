@@ -289,7 +289,7 @@ pub async fn sync_tracker_link(
 	to_mark.sort_unstable();
 	if !body.preview && !to_mark.is_empty() {
 		let patch = super::reader::ProgressPatch { is_read: Some(true), ..Default::default() };
-		let mut tx = state.pool.begin().await?;
+		let mut tx = crate::db::begin_write(&state.pool).await?;
 		for chapter_id in &to_mark {
 			patch.apply(&mut tx, user.id, *chapter_id).await?;
 		}

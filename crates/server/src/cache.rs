@@ -4,7 +4,9 @@ use crate::error::ApiResult;
 use crate::model::unix_now;
 use serde::Serialize;
 use sqlx::SqlitePool;
+use std::collections::HashMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_MAX_BYTES: i64 = 2 * 1024 * 1024 * 1024;
 pub const MIN_MAX_BYTES: i64 = 0;
@@ -90,7 +92,7 @@ pub async fn publish_chapter(state: &std::sync::Arc<crate::state::AppState>, cha
 	let revision: i64 = sqlx::query_scalar(
 		"UPDATE chapter_cache_meta SET revision=revision+1 WHERE id=1 RETURNING revision",
 	)
-	.fetch_one(&mut *tx)
+	.fetch_one(&mut **tx)
 	.await?;
 	let breakdown = ChapterCacheBreakdown {
 		page_bytes: pages,
@@ -100,7 +102,7 @@ pub async fn publish_chapter(state: &std::sync::Arc<crate::state::AppState>, cha
 	};
 	let bytes = breakdown.total();
 	sqlx::query("INSERT INTO chapter_cache_state(chapter_id,bytes,page_bytes,original_bytes,blob_bytes,opds_bytes,accessed_at,revision) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chapter_id) DO UPDATE SET bytes=excluded.bytes, page_bytes=excluded.page_bytes, original_bytes=excluded.original_bytes, blob_bytes=excluded.blob_bytes, opds_bytes=excluded.opds_bytes, accessed_at=excluded.accessed_at, revision=excluded.revision, last_error=NULL")
-		.bind(chapter_id).bind(bytes).bind(breakdown.page_bytes).bind(breakdown.original_bytes).bind(breakdown.blob_bytes).bind(breakdown.opds_bytes).bind(unix_now()).bind(revision).execute(&mut *tx).await?;
+		.bind(chapter_id).bind(bytes).bind(breakdown.page_bytes).bind(breakdown.original_bytes).bind(breakdown.blob_bytes).bind(breakdown.opds_bytes).bind(unix_now()).bind(revision).execute(&mut **tx).await?;
 	tx.commit().await?;
 	Ok(())
 }
@@ -203,9 +205,43 @@ pub async fn touch(pool: &SqlitePool, chapter_id: i64) -> ApiResult<()> {
 	Ok(())
 }
 
+/// LRU eviction grants 300s grace, so a minute of recency staleness is harmless.
+const TOUCH_DEBOUNCE: Duration = Duration::from_secs(60);
+/// Bounds debounce memory independently of library size.
+const TOUCH_DEBOUNCE_MAX_ENTRIES: usize = 4096;
+
+fn touch_debounce_allows(entries: &mut HashMap<i64, Instant>, chapter_id: i64, now: Instant) -> bool {
+	if entries
+		.get(&chapter_id)
+		.is_some_and(|last| now.saturating_duration_since(*last) < TOUCH_DEBOUNCE)
+	{
+		return false;
+	}
+	if entries.len() >= TOUCH_DEBOUNCE_MAX_ENTRIES {
+		entries.retain(|_, last| now.saturating_duration_since(*last) < TOUCH_DEBOUNCE);
+		if entries.len() >= TOUCH_DEBOUNCE_MAX_ENTRIES {
+			entries.clear();
+		}
+	}
+	entries.insert(chapter_id, now);
+	true
+}
+
 /// Recency is advisory and must never make a readable chapter fail.
-pub async fn touch_best_effort(pool: &SqlitePool, chapter_id: i64) {
-	if let Err(error) = touch(pool, chapter_id).await {
+pub async fn touch_best_effort(state: &crate::state::AppState, chapter_id: i64) {
+	let allowed = {
+		let mut entries = state
+			.chapter_touch_debounce
+			.lock()
+			.expect("chapter_touch_debounce lock poisoned");
+		// Mark before the await so concurrent page views share one write.
+		touch_debounce_allows(&mut entries, chapter_id, Instant::now())
+	};
+	if !allowed {
+		return;
+	}
+	if let Err(error) = touch(&state.pool, chapter_id).await {
+		// The mark stays on failure so a struggling database is not hit by every page view.
 		tracing::warn!(chapter_id, "chapter cache recency update failed: {}", error.message());
 	}
 }
@@ -1489,18 +1525,18 @@ async fn clear_inner(
 			sqlx::query_scalar::<_, i64>(
 				"UPDATE chapter_cache_meta SET revision=revision+1 WHERE id=1 RETURNING revision",
 			)
-			.fetch_one(&mut *tx)
+			.fetch_one(&mut **tx)
 			.await?,
 		)
 	};
 	for id in &ids {
 		sqlx::query("DELETE FROM page WHERE chapter_id = ?")
 			.bind(id)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?;
 		crate::store::chapter::clear_analyzed(&mut tx, *id).await?;
 		sqlx::query("INSERT INTO chapter_cache_state(chapter_id,bytes,page_bytes,original_bytes,blob_bytes,opds_bytes,accessed_at,revision,last_error) VALUES (?,0,0,0,0,0,?,?,NULL) ON CONFLICT(chapter_id) DO UPDATE SET bytes=0, page_bytes=0, original_bytes=0, blob_bytes=0, opds_bytes=0, revision=excluded.revision, accessed_at=excluded.accessed_at, last_error=NULL")
-			.bind(id).bind(unix_now()).bind(revision.unwrap_or(1)).execute(&mut *tx).await?;
+			.bind(id).bind(unix_now()).bind(revision.unwrap_or(1)).execute(&mut **tx).await?;
 	}
 	tx.commit().await?;
 	for id in &ids {
@@ -1632,11 +1668,11 @@ async fn enforce_limit_with_budget(
 		let revision: i64 = sqlx::query_scalar(
 			"UPDATE chapter_cache_meta SET revision=revision+1 WHERE id=1 RETURNING revision",
 		)
-		.fetch_one(&mut *tx)
+		.fetch_one(&mut **tx)
 		.await?;
 		sqlx::query("DELETE FROM page WHERE chapter_id = ?")
 			.bind(id)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?;
 		crate::store::chapter::clear_analyzed(&mut tx, id).await?;
 		sqlx::query(
@@ -1645,7 +1681,7 @@ async fn enforce_limit_with_budget(
 		.bind(revision)
 		.bind(failure.as_deref())
 		.bind(id)
-		.execute(&mut *tx)
+		.execute(&mut **tx)
 		.await?;
 		tx.commit().await?;
 		reconcile_chapter(
@@ -2130,6 +2166,107 @@ mod tests {
 			.expect("active pages");
 		assert_eq!(old_pages, 0, "least recently used chapter is evicted");
 		assert_eq!(active_pages, 1, "active chapter is skipped");
+	}
+
+	#[test]
+	fn touch_debounce_allows_first_and_rejects_repeat_within_window() {
+		let now = Instant::now();
+		let mut entries = HashMap::new();
+		assert!(touch_debounce_allows(&mut entries, 1, now));
+		assert!(!touch_debounce_allows(&mut entries, 1, now + Duration::from_secs(59)));
+		assert_eq!(entries.len(), 1);
+	}
+
+	#[test]
+	fn touch_debounce_allows_at_exact_window_boundary() {
+		let now = Instant::now();
+		let mut entries = HashMap::new();
+		assert!(touch_debounce_allows(&mut entries, 1, now));
+		assert!(touch_debounce_allows(&mut entries, 1, now + TOUCH_DEBOUNCE));
+	}
+
+	#[test]
+	fn touch_debounce_prunes_stale_entries_at_capacity() {
+		let base = Instant::now();
+		let now = base + Duration::from_secs(200);
+		let mut entries = HashMap::new();
+		for chapter_id in 1..TOUCH_DEBOUNCE_MAX_ENTRIES as i64 {
+			entries.insert(chapter_id, now);
+		}
+		let stale_id = TOUCH_DEBOUNCE_MAX_ENTRIES as i64;
+		entries.insert(stale_id, base);
+		let new_id = stale_id + 1;
+		assert!(touch_debounce_allows(&mut entries, new_id, now));
+		assert!(!entries.contains_key(&stale_id));
+		assert!(entries.contains_key(&1));
+		assert_eq!(entries.len(), TOUCH_DEBOUNCE_MAX_ENTRIES);
+
+		let mut entries = HashMap::new();
+		for chapter_id in 1..TOUCH_DEBOUNCE_MAX_ENTRIES as i64 {
+			entries.insert(chapter_id, now);
+		}
+		entries.insert(stale_id, base);
+		assert!(touch_debounce_allows(&mut entries, stale_id, now));
+		assert!(entries.contains_key(&stale_id));
+		assert_eq!(entries.len(), TOUCH_DEBOUNCE_MAX_ENTRIES);
+	}
+
+	#[test]
+	fn touch_debounce_clears_when_capacity_is_all_fresh() {
+		let now = Instant::now();
+		let mut entries = HashMap::new();
+		for chapter_id in 1..=TOUCH_DEBOUNCE_MAX_ENTRIES as i64 {
+			entries.insert(chapter_id, now);
+		}
+		let new_id = TOUCH_DEBOUNCE_MAX_ENTRIES as i64 + 1;
+		assert!(touch_debounce_allows(&mut entries, new_id, now));
+		assert_eq!(entries.len(), 1);
+		assert!(entries.contains_key(&new_id));
+	}
+
+	#[tokio::test]
+	async fn touch_best_effort_writes_once_per_debounce_window() {
+		let tmp = tempfile::tempdir().expect("tempdir");
+		let state = app_state(&tmp).await;
+		let chapter = chapter_without_cache(&state, "debounce").await;
+		touch_best_effort(&state, chapter).await;
+		let accessed_at: Option<i64> =
+			sqlx::query_scalar("SELECT accessed_at FROM chapter_cache_state WHERE chapter_id=?")
+				.bind(chapter)
+				.fetch_optional(&state.pool)
+				.await
+				.expect("touched row");
+		assert!(accessed_at.is_some(), "first touch writes the row");
+
+		let sentinel = unix_now() - 12_345;
+		sqlx::query("UPDATE chapter_cache_state SET accessed_at=? WHERE chapter_id=?")
+			.bind(sentinel)
+			.bind(chapter)
+			.execute(&state.pool)
+			.await
+			.expect("sentinel");
+		touch_best_effort(&state, chapter).await;
+		let after_repeat: i64 =
+			sqlx::query_scalar("SELECT accessed_at FROM chapter_cache_state WHERE chapter_id=?")
+				.bind(chapter)
+				.fetch_one(&state.pool)
+				.await
+				.expect("repeat row");
+		assert_eq!(after_repeat, sentinel, "repeat touch inside window is debounced");
+
+		state
+			.chapter_touch_debounce
+			.lock()
+			.expect("debounce lock")
+			.remove(&chapter);
+		touch_best_effort(&state, chapter).await;
+		let after_expiry: i64 =
+			sqlx::query_scalar("SELECT accessed_at FROM chapter_cache_state WHERE chapter_id=?")
+				.bind(chapter)
+				.fetch_one(&state.pool)
+				.await
+				.expect("expiry row");
+		assert_ne!(after_expiry, sentinel, "expired debounce writes again");
 	}
 
 	#[tokio::test]

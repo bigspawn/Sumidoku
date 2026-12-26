@@ -258,7 +258,7 @@ pub async fn batch_update_chapters(
 			"SELECT page_count, trashed_at FROM chapter WHERE id = ?",
 		)
 		.bind(chapter_id)
-		.fetch_optional(&mut *tx)
+		.fetch_optional(&mut **tx)
 		.await?;
 		let Some((page_count, trashed_at)) = page_count else {
 			continue;

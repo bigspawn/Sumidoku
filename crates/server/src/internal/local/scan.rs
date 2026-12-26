@@ -443,7 +443,7 @@ pub async fn scan_manga_entry(
 	)
 	.bind(source_id)
 	.bind(manga_key)
-	.fetch_optional(&mut *tx)
+	.fetch_optional(&mut **tx)
 	.await?;
 	match upsert_entry(&mut tx, source_id, manga_key, existing.as_ref(), &scan, mtime, refresh_metadata, force_reconcile, expected_manga_id, false).await? {
 		EntryUpsert::Unchanged { manga_id } => {

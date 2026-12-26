@@ -1336,7 +1336,9 @@ no alias is derived from migration text.
   OPDS working archives retain their existing read lifecycle and can be reused
   between requests. Zero also remains a collection target: active leases and the
   five-minute recent-use grace still protect working data, so usage need not drop
-  to zero immediately. Cache stats `enabled` means the budget is positive.
+  to zero immediately. Advisory recency touches are debounced to at most one
+  SQLite write per chapter per minute, and the five-minute grace absorbs the
+  lag. Cache stats `enabled` means the budget is positive.
   Startup reconciliation runs in the background while the server starts: it
   holds the global `chapter_cache_gate` write lease until it finishes, removes
   orphan cache files, and recomputes per-chapter accounting in one batched
@@ -1630,6 +1632,15 @@ no alias is derived from migration text.
   `updateStrategy`/`incognito`, and now also accepts the eight metadata
   fields (written with a `manual` lock) plus `metadataUnlock` (a field list),
   which is how the edit dialog saves manual values and drops single locks.
+- SQLite write transactions (`db.rs:begin_write` / `WriteTx`): every writable
+  transaction goes through `begin_write`, which serializes writers per database
+  file with a semaphore (canonicalized path, so relative, symlink and `..`
+  aliases share one gate) before taking a pool connection, then starts
+  `BEGIN IMMEDIATE` under the 30s `busy_timeout` within a 35s total deadline
+  shared by gate wait and BEGIN, retrying a busy BEGIN a bounded number of
+  times with jittered backoff. Direct `pool.begin()` is only for read-only
+  snapshots: a deferred transaction that writes after reading can hit
+  `SQLITE_BUSY_SNAPSHOT`, which `busy_timeout` does not retry.
 - Library updates (`update/mod.rs`): serial per source, at most 3 sources at
   once, broadcasting progress as `UpdateEvent`s. The global
   `library.skip_titles` setting defaults to `hasUnread`, `completed` and

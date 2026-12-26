@@ -434,7 +434,7 @@ impl UpdateScheduler {
 					// the (slow) fetch survives
 					let update_strategy: i64 = sqlx::query_scalar("SELECT update_strategy FROM manga WHERE id = ?")
 						.bind(manga.id)
-						.fetch_one(&mut *tx)
+						.fetch_one(&mut **tx)
 						.await?;
 					refreshed.update_strategy = update_strategy_from_int(update_strategy);
 					upsert_manga(&mut tx, manga.source_id, &refreshed, true, true, false).await?;

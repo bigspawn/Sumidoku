@@ -273,7 +273,7 @@ pub async fn compact(pool: &SqlitePool) -> ApiResult<CompactResult> {
 	let mut tx = crate::db::begin_write(pool).await?;
 	let rows = baseline_rows(&mut tx, true).await?;
 	let removed = sqlx::query("DELETE FROM sync_change")
-		.execute(&mut *tx)
+		.execute(&mut **tx)
 		.await?
 		.rows_affected() as i64;
 	let mut base_cursor = 0;
@@ -301,12 +301,12 @@ pub async fn compact(pool: &SqlitePool) -> ApiResult<CompactResult> {
 		base_cursor = sqlx::query_scalar(
 			"SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'sync_change'), 0)",
 		)
-		.fetch_one(&mut *tx)
+		.fetch_one(&mut **tx)
 		.await?;
 	}
 	sqlx::query("UPDATE sync_checkpoint SET base_sequence = ? WHERE id = 1")
 		.bind(base_cursor)
-		.execute(&mut *tx)
+		.execute(&mut **tx)
 		.await?;
 	tx.commit().await?;
 	Ok(CompactResult { base_cursor, removed })
@@ -324,7 +324,7 @@ pub async fn rebaseline(pool: &SqlitePool) -> ApiResult<()> {
 		.bind(row.user_id)
 		.bind(&row.entity_kind)
 		.bind(&row.entity_key)
-		.fetch_one(&mut *tx)
+		.fetch_one(&mut **tx)
 		.await?;
 		row.modified_at = previous
 			.unwrap_or(row.modified_at)
@@ -352,7 +352,7 @@ pub async fn rebaseline(pool: &SqlitePool) -> ApiResult<()> {
 		};
 		insert_change(&mut tx, &change).await?;
 	}
-	crate::server_state::clear(&mut *tx, crate::server_state::SINGLE_OWNER_REBASELINE).await?;
+	crate::server_state::clear(&mut **tx, crate::server_state::SINGLE_OWNER_REBASELINE).await?;
 	tx.commit().await?;
 	Ok(())
 }

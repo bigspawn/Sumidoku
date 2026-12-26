@@ -2,8 +2,14 @@ use crate::error::Error;
 use sqlx::SqlitePool;
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
+use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Only reviewed historical artifacts belong here; deriving aliases from migration text would also accept
 /// unreviewed edits.
@@ -80,7 +86,7 @@ const LEGACY_MIGRATION_CHECKSUMS: &[(i64, &[&str])] = &[
 async fn normalize_migration_checksums(pool: &SqlitePool, migrator: &Migrator) -> Result<bool, sqlx::Error> {
 	let mut tx = begin_write(pool).await?;
 	let applied: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations ORDER BY version")
-		.fetch_all(&mut *tx)
+		.fetch_all(&mut **tx)
 		.await?;
 	let mut updates = Vec::new();
 	for (version, stored) in applied {
@@ -104,7 +110,7 @@ async fn normalize_migration_checksums(pool: &SqlitePool, migrator: &Migrator) -
 			.bind(checksum)
 			.bind(version)
 			.bind(stored)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?
 			.rows_affected();
 		if changed != 1 {
@@ -157,13 +163,147 @@ pub async fn create_pool(database_url: &str) -> Result<SqlitePool, Error> {
 	Ok(pool)
 }
 
+/// Shared deadline for waiting on the single-writer gate and beginning the transaction. With an
+/// uncontended gate most of it remains for one full 30s SQLite busy_timeout; gate contention shortens the
+/// remaining BEGIN budget, and the outer timeout cancels the BEGIN at the deadline.
+const WRITE_GATE_TIMEOUT: Duration = Duration::from_secs(35);
+/// BEGIN IMMEDIATE attempts within one deadline: an external writer (non-pool connection, backup tool)
+/// can hold the SQLite write lock longer than one backoff.
+const WRITE_BEGIN_ATTEMPTS: u32 = 3;
+const WRITE_BACKOFF_MIN_MS: u64 = 50;
+const WRITE_BACKOFF_JITTER_MS: u64 = 100;
+
+/// One semaphore per database file, keyed by the canonical file path so relative, symlinked and `..`
+/// aliases share one gate. SQLite allows a single writer per file; in-memory paths fall back to the raw
+/// name sqlx reports (sqlx may rewrite in-memory names, and separate in-memory databases do not share
+/// data anyway). Weak refs let closed pools drop their gate.
+static WRITE_GATES: OnceLock<Mutex<HashMap<PathBuf, Weak<Semaphore>>>> = OnceLock::new();
+static WRITE_BACKOFF_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn write_gate(pool: &SqlitePool) -> Arc<Semaphore> {
+	let raw = pool.connect_options().get_filename().to_path_buf();
+	let key = std::fs::canonicalize(&raw).unwrap_or(raw);
+	let mut gates = WRITE_GATES
+		.get_or_init(|| Mutex::new(HashMap::new()))
+		.lock()
+		.expect("write gate registry lock poisoned");
+	gates.retain(|_, gate| gate.strong_count() > 0);
+	if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
+		return gate;
+	}
+	let gate = Arc::new(Semaphore::new(1));
+	gates.insert(key, Arc::downgrade(&gate));
+	gate
+}
+
+/// SQLite SQLITE_BUSY family: basic code 5 and extended codes 261 SQLITE_BUSY_RECOVERY,
+/// 517 SQLITE_BUSY_SNAPSHOT and 773 SQLITE_BUSY_TIMEOUT share its low byte. SQLITE_LOCKED (6) is
+/// same-connection/shared-cache contention, not a retryable writer lock.
+pub fn is_sqlite_busy(err: &sqlx::Error) -> bool {
+	err.as_database_error()
+		.and_then(|database| database.code())
+		.and_then(|code| code.parse::<i32>().ok())
+		.is_some_and(|code| code & 0xff == 5)
+}
+
+fn busy_backoff() -> Duration {
+	let nanos = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|elapsed| elapsed.subsec_nanos() as u64)
+		.unwrap_or(0);
+	let sequence = WRITE_BACKOFF_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+	let jitter = nanos
+		.wrapping_mul(6364136223846793005)
+		.wrapping_add(sequence)
+		% (WRITE_BACKOFF_JITTER_MS + 1);
+	Duration::from_millis(WRITE_BACKOFF_MIN_MS + jitter)
+}
+
+fn write_timeout_error(stage: &str, budget: Duration) -> sqlx::Error {
+	let message = format!("timed out after {budget:?} {stage}");
+	tracing::warn!("{message}");
+	sqlx::Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, message))
+}
+
+/// A write transaction holding the per-database single-writer gate. The transaction is declared before the
+/// permit so implicit drop queues the rollback before another writer is allowed to begin.
+#[derive(Debug)]
+#[must_use = "write transactions roll back unless committed"]
+pub struct WriteTx {
+	tx: sqlx::Transaction<'static, sqlx::Sqlite>,
+	_permit: OwnedSemaphorePermit,
+}
+
+impl Deref for WriteTx {
+	type Target = sqlx::Transaction<'static, sqlx::Sqlite>;
+
+	fn deref(&self) -> &Self::Target {
+		&self.tx
+	}
+}
+
+impl DerefMut for WriteTx {
+	fn deref_mut(&mut self) -> &mut Self::Target {
+		&mut self.tx
+	}
+}
+
+impl WriteTx {
+	/// Commits the transaction and releases the single-writer gate afterwards.
+	pub async fn commit(self) -> Result<(), sqlx::Error> {
+		self.tx.commit().await
+	}
+
+	/// Rolls the transaction back and releases the single-writer gate afterwards.
+	pub async fn rollback(self) -> Result<(), sqlx::Error> {
+		self.tx.rollback().await
+	}
+}
+
 /// Write-transaction entry point: when a deferred transaction reads before writing, upgrading to a write lock
 /// against a concurrent commit hits SQLITE_BUSY_SNAPSHOT (the snapshot is stale and busy_timeout does not cover it);
-/// IMMEDIATE queues for the write lock at BEGIN, so the transaction's read snapshot is necessarily writable
-pub async fn begin_write(
-	pool: &SqlitePool,
-) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, sqlx::Error> {
-	pool.begin_with("BEGIN IMMEDIATE").await
+/// IMMEDIATE queues for the write lock at BEGIN, so the transaction's read snapshot is necessarily writable.
+/// The per-database gate is acquired before a connection is taken, so queued writers do not occupy pool connections.
+pub async fn begin_write(pool: &SqlitePool) -> Result<WriteTx, sqlx::Error> {
+	begin_write_with_budget(pool, WRITE_GATE_TIMEOUT).await
+}
+
+async fn begin_write_with_budget(pool: &SqlitePool, budget: Duration) -> Result<WriteTx, sqlx::Error> {
+	let deadline = tokio::time::Instant::now() + budget;
+	let gate = write_gate(pool);
+	let permit = match tokio::time::timeout_at(deadline, gate.acquire_owned()).await {
+		Ok(Ok(permit)) => permit,
+		Ok(Err(closed)) => return Err(sqlx::Error::Protocol(format!("write gate closed: {closed}"))),
+		Err(_) => return Err(write_timeout_error("waiting for the single-writer gate", budget)),
+	};
+	let mut attempt = 0;
+	let tx = loop {
+		attempt += 1;
+		let result = match tokio::time::timeout_at(deadline, pool.begin_with("BEGIN IMMEDIATE")).await {
+			Ok(result) => result,
+			Err(_) => return Err(write_timeout_error("beginning a write transaction", budget)),
+		};
+		match result {
+			Ok(tx) => break tx,
+			Err(err) if is_sqlite_busy(&err) && attempt < WRITE_BEGIN_ATTEMPTS => {
+				let code = err
+					.as_database_error()
+					.and_then(|database| database.code())
+					.map(|code| code.into_owned())
+					.unwrap_or_default();
+				let backoff = busy_backoff();
+				if deadline <= tokio::time::Instant::now() + backoff {
+					return Err(err);
+				}
+				tracing::warn!(attempt, code = %code, "BEGIN IMMEDIATE hit SQLITE_BUSY, retrying");
+				if tokio::time::timeout_at(deadline, tokio::time::sleep(backoff)).await.is_err() {
+					return Err(err);
+				}
+			}
+			Err(err) => return Err(err),
+		}
+	};
+	Ok(WriteTx { tx, _permit: permit })
 }
 
 #[cfg(test)]
@@ -191,6 +331,27 @@ mod tests {
 			assert_eq!(busy_timeout, 30_000);
 			assert_eq!(synchronous, 1);
 		}
+		pool.close().await;
+	}
+
+	#[tokio::test]
+	async fn begin_write_with_short_deadline_times_out_waiting_for_gate() {
+		let tmp = tempfile::tempdir().expect("tmp");
+		let url = format!("sqlite://{}/gate.db?mode=rwc", tmp.path().display());
+		let pool = super::create_pool(&url).await.expect("pool");
+		let held = super::begin_write(&pool).await.expect("first writer");
+		let error = super::begin_write_with_budget(&pool, std::time::Duration::from_millis(50))
+			.await
+			.expect_err("second writer must time out at the short deadline");
+		let message = error.to_string();
+		assert!(message.contains("timed out"), "unexpected error: {error}");
+		assert!(message.contains("waiting for the single-writer gate"), "unexpected error: {error}");
+		held.rollback().await.expect("rollback first");
+		let next = tokio::time::timeout(std::time::Duration::from_secs(2), super::begin_write(&pool))
+			.await
+			.expect("gate still works after timeout")
+			.expect("next writer");
+		next.rollback().await.expect("rollback next");
 		pool.close().await;
 	}
 

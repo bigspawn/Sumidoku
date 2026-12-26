@@ -144,7 +144,7 @@ async fn analyze_metadata(state: &Arc<AppState>, source_id: i64, manga_id: i64, 
 		"SELECT update_strategy, next_update_time FROM manga WHERE id = ?",
 	)
 	.bind(manga_id)
-	.fetch_one(&mut *tx)
+	.fetch_one(&mut **tx)
 	.await?;
 	update.manga.update_strategy = crate::model::update_strategy_from_int(strategy);
 	update.manga.next_update_time = next_at;

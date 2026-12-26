@@ -183,7 +183,7 @@ async fn persist_finished(
 			.bind(chapter_id)
 			.bind(user_id)
 			.bind(attempt_id)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?
 			.rows_affected() == 1
 		}
@@ -201,7 +201,7 @@ async fn persist_finished(
 			.bind(path)
 			.bind(now)
 			.bind(now)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?;
 			true
 		}
@@ -666,7 +666,7 @@ impl DownloadManager {
 			let mut tx = crate::db::begin_write(&self.pool).await?;
 			let row: Option<(String, Option<String>)> =
 				sqlx::query_as("SELECT status, path FROM download WHERE chapter_id = ? AND user_id = ?")
-					.bind(chapter_id).bind(user_id).fetch_optional(&mut *tx).await?;
+					.bind(chapter_id).bind(user_id).fetch_optional(&mut **tx).await?;
 			let Some((status, path)) = row else { tx.rollback().await?; return Ok(false); };
 			if finished_only && status != "finished" { tx.rollback().await?; return Ok(false); }
 			if status != "finished" {
@@ -698,7 +698,7 @@ impl DownloadManager {
 		let row: Option<(String, Option<String>)> = sqlx::query_as(
 			"SELECT status, path FROM download WHERE chapter_id = ? AND user_id = ?",
 		)
-		.bind(chapter_id).bind(user_id).fetch_optional(&mut *tx).await?;
+		.bind(chapter_id).bind(user_id).fetch_optional(&mut **tx).await?;
 		let Some((status, path)) = row else { tx.rollback().await?; return Ok(Some(false)); };
 		if status == "finished" { tx.rollback().await?; return Ok(None); }
 		let orphaned = Self::delete_row_in_transaction(&mut tx, chapter_id, user_id, path.as_deref()).await?;

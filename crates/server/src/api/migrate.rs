@@ -270,7 +270,7 @@ async fn run_entry(
 		sqlx::query_scalar("SELECT in_library_at FROM manga_user WHERE manga_id = ? AND user_id = ?")
 			.bind(origin.id)
 			.bind(user_id)
-			.fetch_optional(&mut *tx)
+			.fetch_optional(&mut **tx)
 			.await?;
 	crate::store::library::shelve(&mut tx, to_manga_id, user_id, origin_at.unwrap_or_else(unix_now)).await?;
 
@@ -279,7 +279,7 @@ async fn run_entry(
 		sqlx::query_scalar("SELECT category_id FROM category_manga WHERE manga_id = ? AND user_id = ?")
 			.bind(origin.id)
 			.bind(user_id)
-			.fetch_all(&mut *tx)
+			.fetch_all(&mut **tx)
 			.await?;
 	for category_id in &category_ids {
 		crate::store::category::add_manga(&mut tx, *category_id, to_manga_id, user_id).await?;
@@ -293,13 +293,13 @@ async fn run_entry(
 	)
 	.bind(user_id)
 	.bind(origin.id)
-	.fetch_all(&mut *tx)
+	.fetch_all(&mut **tx)
 	.await?;
 	let targets: Vec<TargetChapter> = sqlx::query_as(
 		"SELECT id, number, volume, source_order FROM chapter WHERE manga_id = ? ORDER BY source_order ASC",
 	)
 	.bind(to_manga_id)
-	.fetch_all(&mut *tx)
+	.fetch_all(&mut **tx)
 	.await?;
 	for row in &origin_progress {
 		let Some(target) = match_target(&targets, row) else {

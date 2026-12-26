@@ -1117,7 +1117,7 @@ pub async fn load_pages_under_lease(
 		.fetch_all(&state.pool)
 		.await?;
 		if !cached.is_empty() {
-			crate::cache::touch_best_effort(&state.pool, chapter_id).await;
+			crate::cache::touch_best_effort(state, chapter_id).await;
 			return Ok(cached);
 		}
 	}
@@ -1127,7 +1127,7 @@ pub async fn load_pages_under_lease(
 		let cached: Vec<PageRow> = sqlx::query_as("SELECT idx, content, width, height, dimensions_checked FROM page WHERE chapter_id = ? ORDER BY idx ASC")
 			.bind(chapter_id).fetch_all(&state.pool).await?;
 		if !cached.is_empty() {
-			crate::cache::touch_best_effort(&state.pool, chapter_id).await;
+			crate::cache::touch_best_effort(state, chapter_id).await;
 			return Ok(cached);
 		}
 	}
@@ -1247,7 +1247,7 @@ async fn store_page_rows(pool: &SqlitePool, chapter_id: i64, rows: &[serde_json:
 	let mut tx = crate::db::begin_write(pool).await?;
 	sqlx::query("DELETE FROM page WHERE chapter_id = ?")
 		.bind(chapter_id)
-		.execute(&mut *tx)
+		.execute(&mut **tx)
 		.await?;
 	for (index, stored) in rows.iter().enumerate() {
 		sqlx::query(
@@ -1257,7 +1257,7 @@ async fn store_page_rows(pool: &SqlitePool, chapter_id: i64, rows: &[serde_json:
 		.bind(chapter_id)
 		.bind(index as i64)
 		.bind(serde_json::to_string(stored)?)
-		.execute(&mut *tx)
+		.execute(&mut **tx)
 		.await?;
 	}
 	crate::store::chapter::set_page_info(&mut tx, chapter_id, rows.len() as i64, compatible).await?;

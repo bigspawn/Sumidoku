@@ -96,6 +96,8 @@ pub struct AppState {
 	chapter_cache_collect: tokio::sync::Mutex<()>,
 	chapter_original_locks: tokio::sync::Mutex<HashMap<ChapterOriginalKey, std::sync::Weak<OriginalPageFlight>>>,
 	chapter_accounting_locks: tokio::sync::Mutex<HashMap<i64, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+	/// Advisory recency debounce: one SQLite touch per chapter per minute.
+	pub(crate) chapter_touch_debounce: std::sync::Mutex<HashMap<i64, std::time::Instant>>,
 }
 
 pub struct DefaultsWrite {
@@ -233,6 +235,7 @@ impl AppState {
 			chapter_cache_collect: tokio::sync::Mutex::new(()),
 			chapter_original_locks: tokio::sync::Mutex::new(HashMap::new()),
 			chapter_accounting_locks: tokio::sync::Mutex::new(HashMap::new()),
+			chapter_touch_debounce: std::sync::Mutex::new(HashMap::new()),
 		})
 	}
 
@@ -696,7 +699,7 @@ pub async fn run_defaults_writer(pool: SqlitePool, mut rx: mpsc::UnboundedReceiv
 			for write in batch {
 				let source_id: Option<(i64,)> = sqlx::query_as("SELECT id FROM source WHERE key = ?")
 					.bind(&write.source_key)
-					.fetch_optional(&mut *tx)
+					.fetch_optional(&mut **tx)
 					.await?;
 				let Some((source_id,)) = source_id else {
 					tracing::warn!(source = write.source_key, "defaults write for unknown source, dropped");
@@ -711,7 +714,7 @@ pub async fn run_defaults_writer(pool: SqlitePool, mut rx: mpsc::UnboundedReceiv
 				.bind(source_id)
 				.bind(&write.key)
 				.bind(value)
-				.execute(&mut *tx)
+				.execute(&mut **tx)
 				.await?;
 			}
 			tx.commit().await
@@ -768,7 +771,7 @@ pub async fn run_cookie_writer(pool: SqlitePool, mut rx: mpsc::UnboundedReceiver
 			for write in batch {
 				let source_id: Option<(i64,)> = sqlx::query_as("SELECT id FROM source WHERE key = ?")
 					.bind(&write.source_key)
-					.fetch_optional(&mut *tx)
+					.fetch_optional(&mut **tx)
 					.await?;
 				let Some((source_id,)) = source_id else {
 					tracing::warn!(source = write.source_key, "cookie write for unknown source, dropped");
@@ -784,7 +787,7 @@ pub async fn run_cookie_writer(pool: SqlitePool, mut rx: mpsc::UnboundedReceiver
 						.bind(&write.domain)
 						.bind(&write.name)
 						.bind(value)
-						.execute(&mut *tx)
+						.execute(&mut **tx)
 						.await?;
 					}
 					None => {
@@ -794,7 +797,7 @@ pub async fn run_cookie_writer(pool: SqlitePool, mut rx: mpsc::UnboundedReceiver
 						.bind(source_id)
 						.bind(&write.domain)
 						.bind(&write.name)
-						.execute(&mut *tx)
+						.execute(&mut **tx)
 						.await?;
 					}
 				}

@@ -25,7 +25,7 @@ pub async fn get_page(
 	if chapter.trashed_at.is_some() {
 		return Err(ApiError::not_found("chapter is in the trash"));
 	}
-	crate::cache::touch_best_effort(&state.pool, id).await;
+	crate::cache::touch_best_effort(&state, id).await;
 	// A finished download product remains the reader source even after page metadata is refreshed.
 	// Missing products fall back to source pages; actual product read errors propagate.
 	if let Some((bytes, entry)) = crate::download::read_product_page(&state, id, index as usize).await? {

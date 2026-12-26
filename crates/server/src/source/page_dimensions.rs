@@ -113,7 +113,7 @@ async fn persist_with_guard(
 			.bind(chapter_id)
 			.bind(update.idx)
 			.bind(&update.content)
-			.execute(&mut *tx)
+			.execute(&mut **tx)
 			.await?;
 	}
 	tx.commit().await?;
