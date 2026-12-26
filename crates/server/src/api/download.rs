@@ -123,17 +123,28 @@ pub async fn list_downloads(
 	Ok(Json(json!(download_entries(&state, &manager, user.id).await?)))
 }
 
+/// Per-user download counts grouped by status plus whether the queue is running.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadQueueSummary {
+	/// Whether the download scheduler is running.
 	pub running: bool,
+	/// Rows waiting for a worker.
 	pub queued: i64,
+	/// Rows currently being downloaded.
 	pub downloading: i64,
+	/// Rows paused by stopping the queue.
 	pub paused: i64,
+	/// Rows that failed.
 	pub error: i64,
+	/// Finished rows that were not dismissed.
 	pub finished: i64,
 }
 
+/// Returns per-status download counts for the authenticated user, excluding dismissed rows.
+///
+/// # Errors
+/// Returns an API error if the summary query fails.
 pub async fn downloads_summary(
 	State(state): State<Arc<AppState>>,
 	Extension(user): Extension<crate::auth::AuthUser>,

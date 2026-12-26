@@ -114,14 +114,20 @@ impl EventHub {
 	}
 
 	/// Chapter cache reconciliation is instance-wide (not per-user), so its status broadcasts to every connection
-	pub fn forward_reconcile(self: &Arc<Self>, job: Arc<crate::cache::ReconcileJob>) {
+	pub fn forward_reconcile(self: &Arc<Self>, job: &crate::cache::ReconcileJob) {
 		let mut rx = job.subscribe();
 		let hub = self.clone();
 		tokio::spawn(async move {
 			loop {
 				match rx.recv().await {
 					Ok(status) => {
-						let payload = serde_json::to_value(status).unwrap_or_default();
+						let payload = match serde_json::to_value(status) {
+							Ok(payload) => payload,
+							Err(error) => {
+								tracing::error!(%error, "reconcile status serialization failed");
+								continue;
+							}
+						};
 						hub.record("reconcile", payload, None).await;
 					}
 					Err(broadcast::error::RecvError::Lagged(_)) => {

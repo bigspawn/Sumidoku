@@ -328,8 +328,18 @@ mod tests {
 				.fetch_one(&mut *conn)
 				.await
 				.expect("synchronous");
+			let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+				.fetch_one(&mut *conn)
+				.await
+				.expect("journal_mode");
+			let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+				.fetch_one(&mut *conn)
+				.await
+				.expect("foreign_keys");
 			assert_eq!(busy_timeout, 30_000);
 			assert_eq!(synchronous, 1);
+			assert_eq!(journal_mode, "wal");
+			assert_eq!(foreign_keys, 1);
 		}
 		pool.close().await;
 	}

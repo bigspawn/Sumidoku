@@ -40,12 +40,22 @@ use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 
+/// Builds the server router for one configured instance.
+///
+/// # Errors
+/// Returns an error when directories, the database pool, startup tasks or the router cannot be initialized.
 pub async fn build_app(config: Config) -> Result<Router, Error> {
 	Ok(build_app_with_state(config).await?.0)
 }
 
 /// Builds the router together with the shared state so callers that must mutate the database or
 /// cache directories deterministically can await background startup reconciliation first.
+///
+/// # Panics
+/// Panics only if an internal once-only service cell was already initialized during assembly.
+///
+/// # Errors
+/// Returns an error when directories, the database pool, startup tasks or the router cannot be initialized.
 pub async fn build_app_with_state(
 	config: Config,
 ) -> Result<(Router, std::sync::Arc<state::AppState>), Error> {
@@ -60,7 +70,7 @@ pub async fn build_app_with_state(
 	let state = state::AppState::new(pool, config, defaults_tx, cookie_tx);
 	std::fs::create_dir_all(state.config.page_blobs_dir())?;
 	std::fs::create_dir_all(state.config.config_dir.join("opds-cbz"))?;
-	// Held until the background reconciliation task starts, so downloads, cache sweeps and
+	// Held across assembly and handed to the background reconciliation task, so downloads, cache sweeps and
 	// readers spawned during assembly cannot observe half-reconciled accounting.
 	let reconcile_lease = state.chapter_cache_gate.clone().write_owned().await;
 	{
@@ -87,7 +97,7 @@ pub async fn build_app_with_state(
 	assert!(state.events.set(event_hub.clone()).is_ok());
 	event_hub.forward_downloads(downloads.clone());
 	event_hub.forward_update(updater.clone());
-	event_hub.forward_reconcile(state.reconcile.clone());
+	event_hub.forward_reconcile(&state.reconcile);
 	let tasks = task::TaskManager::new(&state);
 	assert!(state.tasks.set(tasks.clone()).is_ok());
 	event_hub.forward_tasks(tasks.clone());

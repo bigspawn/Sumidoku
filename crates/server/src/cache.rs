@@ -493,42 +493,67 @@ pub async fn stats(
 	})
 }
 
+/// Lifecycle state of a chapter-cache reconciliation run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReconcileState {
+	/// No run has started yet.
 	#[default]
 	Idle,
+	/// A run is executing or waiting for the cache gate.
 	Running,
+	/// The last run accounted every chapter.
 	Completed,
+	/// The last run stopped with an error or without finishing.
 	Failed,
+	/// The last run was cancelled cooperatively.
 	Cancelled,
 }
 
+/// Summary of a completed or cancelled reconciliation run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileResult {
+	/// Chapters committed by the run.
 	pub chapters: u64,
 }
 
+/// Serializable snapshot of the chapter-cache reconciliation job.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileStatus {
+	/// Current lifecycle state.
 	pub status: ReconcileState,
 	/// Monotonic run identifier persisted across server restarts: every started run gets a fresh generation.
 	pub generation: u64,
+	/// Chapters known when the run started.
 	pub total: u64,
+	/// Chapters processed so far.
 	pub processed: u64,
+	/// Unix timestamp when the run started.
 	pub started_at: Option<i64>,
+	/// Unix timestamp when the run finished.
 	pub finished_at: Option<i64>,
+	/// Wall-clock duration once the run finished.
 	pub duration_ms: Option<u64>,
+	/// Failure message when the run failed.
 	pub error: Option<String>,
+	/// Result of a completed or cancelled run.
 	pub result: Option<ReconcileResult>,
+	/// Whether cancellation was requested for this run.
 	pub cancel_requested: bool,
 }
 
 /// SSE progress snapshots are emitted at least this many chapters apart so large libraries
 /// cannot flood the bounded 1024-event ring; the API status still tracks every batch.
 const PROGRESS_EVENT_CHAPTERS: u64 = 1000;
+
+/// Status fan-out buffer; subscribers that fall farther behind receive a `resync` sentinel.
+const EVENT_BUFFER: usize = 256;
+
+fn millis_since(started: std::time::Instant) -> u64 {
+	u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
 
 struct ReconcileInner {
 	status: ReconcileStatus,
@@ -537,6 +562,10 @@ struct ReconcileInner {
 	last_progress_event: u64,
 }
 
+#[cfg(test)]
+type PublishGate = dyn Fn(&ReconcileStatus) + Send + Sync;
+
+/// Coordinates run generations, cancellation and status fan-out for cache reconciliation.
 pub struct ReconcileJob {
 	pool: SqlitePool,
 	start_lock: tokio::sync::Mutex<()>,
@@ -544,9 +573,12 @@ pub struct ReconcileJob {
 	events: tokio::sync::broadcast::Sender<ReconcileStatus>,
 	cancel: tokio::sync::watch::Sender<(u64, bool)>,
 	clock: std::sync::Arc<dyn Fn() -> i64 + Send + Sync>,
+	#[cfg(test)]
+	publish_gate: std::sync::Mutex<Option<std::sync::Arc<PublishGate>>>,
 }
 
 impl ReconcileJob {
+	/// Creates a job backed by the database pool and the system clock.
 	pub fn new(pool: SqlitePool) -> std::sync::Arc<Self> {
 		Self::with_clock(pool, std::sync::Arc::new(unix_now))
 	}
@@ -565,18 +597,35 @@ impl ReconcileJob {
 				started: None,
 				last_progress_event: 0,
 			}),
-			events: tokio::sync::broadcast::channel(256).0,
+			events: tokio::sync::broadcast::channel(EVENT_BUFFER).0,
 			cancel,
 			clock,
+			#[cfg(test)]
+			publish_gate: std::sync::Mutex::new(None),
 		})
 	}
 
 	fn lock(&self) -> std::sync::MutexGuard<'_, ReconcileInner> {
-		self.inner
-			.lock()
-			.unwrap_or_else(|poisoned| poisoned.into_inner())
+		self.inner.lock().expect("reconcile state lock poisoned")
 	}
 
+	/// Publishes a status snapshot; callers hold the state lock so event order matches transitions.
+	fn publish(&self, status: ReconcileStatus) {
+		#[cfg(test)]
+		{
+			let gate = self
+				.publish_gate
+				.lock()
+				.expect("publish gate lock poisoned")
+				.clone();
+			if let Some(gate) = gate {
+				gate(&status);
+			}
+		}
+		let _ = self.events.send(status);
+	}
+
+	/// Subscribes to reconciliation status snapshots.
 	pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<ReconcileStatus> {
 		self.events.subscribe()
 	}
@@ -586,10 +635,18 @@ impl ReconcileJob {
 		self.cancel.subscribe()
 	}
 
+	/// Reports the latest reconciliation snapshot.
+	#[must_use]
 	pub fn status(&self) -> ReconcileStatus {
 		self.lock().status.clone()
 	}
 
+	/// Reserves the next generation and marks a run as running unless one is active.
+	///
+	/// An active run is returned as `Ok(Err(status))`.
+	///
+	/// # Errors
+	/// Returns an API error if the generation cannot be persisted.
 	pub async fn try_start(
 		self: &std::sync::Arc<Self>,
 	) -> ApiResult<Result<ReconcileGuard, ReconcileStatus>> {
@@ -601,7 +658,7 @@ impl ReconcileJob {
 			}
 		}
 		let generation = crate::server_state::next_reconcile_generation(&self.pool).await?;
-		let status = {
+		{
 			let mut inner = self.lock();
 			if inner.status.status == ReconcileState::Running {
 				return Ok(Err(inner.status.clone()));
@@ -617,9 +674,8 @@ impl ReconcileJob {
 			inner.started = Some(std::time::Instant::now());
 			inner.last_progress_event = 0;
 			let _ = self.cancel.send_replace((generation, false));
-			status
-		};
-		let _ = self.events.send(status);
+			self.publish(status);
+		}
 		Ok(Ok(ReconcileGuard {
 			job: self.clone(),
 			generation,
@@ -629,6 +685,7 @@ impl ReconcileJob {
 		}))
 	}
 
+	/// Requests cooperative cancellation of the active run.
 	pub fn request_cancel(&self) -> ReconcileStatus {
 		let changed = {
 			let mut inner = self.lock();
@@ -636,41 +693,29 @@ impl ReconcileJob {
 				inner.status.cancel_requested = true;
 				let status = inner.status.clone();
 				let _ = self.cancel.send_replace((inner.generation, true));
+				self.publish(status.clone());
 				Some(status)
 			} else {
 				None
 			}
 		};
-		match changed {
-			Some(status) => {
-				let _ = self.events.send(status.clone());
-				status
-			}
-			None => self.status(),
-		}
+		changed.unwrap_or_else(|| self.status())
 	}
 
 	fn progress(&self, generation: u64, processed: u64, total: u64) {
-		let snapshot = {
-			let mut inner = self.lock();
-			if inner.generation != generation || inner.status.status != ReconcileState::Running {
-				return;
-			}
-			inner.status.total = total;
-			inner.status.processed = processed.min(total);
-			if inner.status.processed
-				>= inner
-					.last_progress_event
-					.saturating_add(PROGRESS_EVENT_CHAPTERS)
-			{
-				inner.last_progress_event = inner.status.processed;
-				Some(inner.status.clone())
-			} else {
-				None
-			}
-		};
-		if let Some(snapshot) = snapshot {
-			let _ = self.events.send(snapshot);
+		let mut inner = self.lock();
+		if inner.generation != generation || inner.status.status != ReconcileState::Running {
+			return;
+		}
+		inner.status.total = total;
+		inner.status.processed = processed.min(total);
+		if inner.status.processed
+			>= inner
+				.last_progress_event
+				.saturating_add(PROGRESS_EVENT_CHAPTERS)
+		{
+			inner.last_progress_event = inner.status.processed;
+			self.publish(inner.status.clone());
 		}
 	}
 
@@ -688,27 +733,23 @@ impl ReconcileJob {
 		error: Option<String>,
 		result: Option<ReconcileResult>,
 	) {
-		let snapshot = {
-			let mut inner = self.lock();
-			if inner.generation != generation || inner.status.status != ReconcileState::Running {
-				return;
-			}
-			let finished_at = (self.clock)();
-			let duration_ms = inner
-				.started
-				.map(|started| started.elapsed().as_millis() as u64);
-			let current = &mut inner.status;
-			current.status = status;
-			current.finished_at = Some(finished_at);
-			current.duration_ms = duration_ms;
-			current.error = error;
-			current.result = result;
-			current.clone()
-		};
-		let _ = self.events.send(snapshot);
+		let mut inner = self.lock();
+		if inner.generation != generation || inner.status.status != ReconcileState::Running {
+			return;
+		}
+		let finished_at = (self.clock)();
+		let duration_ms = inner.started.map(millis_since);
+		let current = &mut inner.status;
+		current.status = status;
+		current.finished_at = Some(finished_at);
+		current.duration_ms = duration_ms;
+		current.error = error;
+		current.result = result;
+		self.publish(current.clone());
 	}
 }
 
+/// Ownership of one running reconciliation generation, its gate lease and startup completion.
 pub struct ReconcileGuard {
 	job: std::sync::Arc<ReconcileJob>,
 	generation: u64,
@@ -718,22 +759,29 @@ pub struct ReconcileGuard {
 }
 
 impl ReconcileGuard {
+	/// Returns the job owning this run.
+	#[must_use]
 	pub fn job(&self) -> std::sync::Arc<ReconcileJob> {
 		self.job.clone()
 	}
 
+	/// Returns this run's persisted generation number.
+	#[must_use]
 	pub fn generation(&self) -> u64 {
 		self.generation
 	}
 
+	/// Attaches the global cache write lease held until the guard drops.
 	pub fn hold_lease(&mut self, lease: tokio::sync::OwnedRwLockWriteGuard<()>) {
 		self.lease = Some(lease);
 	}
 
+	/// Marks this run as startup reconciliation and releases startup waiters on drop.
 	pub fn mark_startup(&mut self, state: std::sync::Arc<crate::state::AppState>) {
 		self.startup = Some(state);
 	}
 
+	/// Publishes the completed terminal status for this generation.
 	pub fn finish_completed(&mut self, chapters: u64) {
 		self.job.finish_with(
 			self.generation,
@@ -744,6 +792,7 @@ impl ReconcileGuard {
 		self.finished = true;
 	}
 
+	/// Publishes the cancelled terminal status for this generation.
 	pub fn finish_cancelled(&mut self, chapters: u64) {
 		self.job.finish_with(
 			self.generation,
@@ -754,6 +803,7 @@ impl ReconcileGuard {
 		self.finished = true;
 	}
 
+	/// Publishes the failed terminal status for this generation.
 	pub fn finish_failed(&mut self, error: String) {
 		self.job
 			.finish_with(self.generation, ReconcileState::Failed, Some(error), None);
@@ -778,14 +828,20 @@ impl Drop for ReconcileGuard {
 	}
 }
 
+/// Outcome of a controlled reconciliation pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconcileOutcome {
+	/// Every chapter was processed.
 	Completed { chapters: u64 },
+	/// Cancellation stopped the pass after committing some chapters.
 	Cancelled { chapters: u64 },
 }
 
 /// Startup reconciliation charges historical page rows, blob trees and OPDS archives, then
 /// removes cache files whose chapter row no longer exists without following symlinks.
+///
+/// # Errors
+/// Returns an API error when the filesystem scan or a batch fails.
 pub async fn reconcile_all(pool: &SqlitePool, blobs: &Path, opds: &Path) -> ApiResult<()> {
 	match reconcile_all_controlled(pool, blobs, opds, |_, _| {}, || false).await? {
 		ReconcileOutcome::Completed { .. } | ReconcileOutcome::Cancelled { .. } => Ok(()),
@@ -794,6 +850,9 @@ pub async fn reconcile_all(pool: &SqlitePool, blobs: &Path, opds: &Path) -> ApiR
 
 /// Cancellation is cooperative between batches: rows already committed stay accounted, and the
 /// remaining chapters are left for the next run.
+///
+/// # Errors
+/// Returns an API error when the filesystem scan or a batch fails.
 pub async fn reconcile_all_controlled<F, C>(
 	pool: &SqlitePool,
 	blobs: &Path,
@@ -823,7 +882,7 @@ where
 		&is_cancelled,
 	)
 	.await;
-	let elapsed_ms = started.elapsed().as_millis() as u64;
+	let elapsed_ms = millis_since(started);
 	match result {
 		Ok(ReconcileOutcome::Completed { chapters }) => {
 			tracing::info!(chapters = total, elapsed_ms, "chapter cache reconciliation finished");
@@ -859,7 +918,9 @@ async fn reconcile_known_chapters(
 	on_progress: &mut (dyn FnMut(u64, u64) + Send),
 	is_cancelled: &std::sync::Arc<CancelCheck>,
 ) -> ApiResult<ReconcileOutcome> {
+	// Rows per write transaction: bounds lock hold while amortizing commit overhead.
 	const BATCH_SIZE: usize = 250;
+	// Chapters between info logs and progress snapshots; matches the SSE throttle.
 	const PROGRESS_ROWS: usize = 1000;
 	let total = ids.len();
 	if is_cancelled() {
@@ -964,7 +1025,7 @@ async fn reconcile_known_chapters(
 			tracing::info!(
 				processed,
 				total,
-				elapsed_ms = started.elapsed().as_millis() as u64,
+				elapsed_ms = millis_since(started),
 				"chapter cache reconciliation progress"
 			);
 			while next_progress <= processed {
@@ -1003,6 +1064,7 @@ fn reconcile_failures_error(failures: &[(i64, String)]) -> crate::error::ApiErro
 	))
 }
 
+/// Runs the reconciliation pass for a reserved guard and publishes its terminal status.
 pub async fn run_reconcile(state: std::sync::Arc<crate::state::AppState>, mut guard: ReconcileGuard) {
 	let job = guard.job();
 	let generation = guard.generation();
@@ -1029,6 +1091,10 @@ pub async fn run_reconcile(state: std::sync::Arc<crate::state::AppState>, mut gu
 	}
 }
 
+/// Starts a background reconciliation run unless one is already active.
+///
+/// # Errors
+/// Returns an API error if the run generation cannot be persisted.
 pub async fn trigger_reconcile(
 	state: &std::sync::Arc<crate::state::AppState>,
 ) -> ApiResult<ReconcileStatus> {
@@ -1277,7 +1343,7 @@ fn opds_archive_bytes(path: &Path, is_cancelled: &CancelCheck) -> std::io::Resul
 	match std::fs::symlink_metadata(path) {
 		Ok(meta) if meta.file_type().is_symlink() => Ok(0),
 		Ok(meta) if meta.is_dir() => tree_bytes_cancellable(path, is_cancelled),
-		Ok(meta) => Ok(meta.len().min(i64::MAX as u64) as i64),
+		Ok(meta) => Ok(i64::try_from(meta.len()).unwrap_or(i64::MAX)),
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
 		Err(error) => Err(error),
 	}
@@ -2926,7 +2992,10 @@ mod tests {
 			.connect_with(
 				sqlx::sqlite::SqliteConnectOptions::from_str(&config.database_url)
 					.expect("database url")
-					.foreign_keys(true),
+					.foreign_keys(true)
+					.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+					.synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
+					.busy_timeout(std::time::Duration::from_secs(30)),
 			)
 			.await
 			.expect("single connection pool");
@@ -3185,6 +3254,68 @@ mod tests {
 		let failure_event = events.try_recv().expect("failure event");
 		assert_eq!(failure_event.status, ReconcileState::Failed);
 		assert_eq!(failure_event.generation, second_generation);
+	}
+
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn reconcile_cancel_publish_stays_ordered_before_terminal_event() {
+		let tmp = tempfile::tempdir().expect("tempdir");
+		let state = app_state(&tmp).await;
+		let job = ReconcileJob::new(state.pool.clone());
+		let mut events = job.subscribe();
+		let mut first = job
+			.try_start()
+			.await
+			.expect("reserve generation")
+			.expect("first start");
+		let start = events.try_recv().expect("start event");
+		assert_eq!(start.status, ReconcileState::Running);
+
+		let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+		let (release_tx, release_rx) = std::sync::mpsc::channel();
+		let release_rx = std::sync::Mutex::new(release_rx);
+		*job.publish_gate.lock().expect("publish gate") =
+			Some(Arc::new(move |status: &ReconcileStatus| {
+				if status.status == ReconcileState::Running && status.cancel_requested {
+					let _ = entered_tx.send(());
+					let _ = release_rx.lock().expect("release gate").recv();
+				}
+			}));
+
+		let (entered, finished_without_state_lock) = std::thread::scope(|scope| {
+			let cancel_job = job.clone();
+			let cancel = scope.spawn(move || cancel_job.request_cancel());
+			let entered = entered_rx
+				.recv_timeout(std::time::Duration::from_secs(2))
+				.is_ok();
+			let (done_tx, done_rx) = std::sync::mpsc::channel();
+			let finish = scope.spawn(move || {
+				first.finish_completed(0);
+				let _ = done_tx.send(());
+			});
+			// The state lock is free while the cancel publish is paused only when the
+			// publish runs outside the state lock (the pre-fix ordering).
+			let state_lock_free = job.inner.try_lock().map(drop).is_ok();
+			let finished_without_state_lock = entered
+				&& state_lock_free
+				&& done_rx
+					.recv_timeout(std::time::Duration::from_secs(2))
+					.is_ok();
+			let _ = release_tx.send(());
+			cancel.join().expect("cancel thread");
+			finish.join().expect("finish thread");
+			(entered, finished_without_state_lock)
+		});
+		assert!(entered, "cancel publish never reached the test gate");
+		assert!(
+			!finished_without_state_lock,
+			"terminal publish must wait for cancel publish to release the state lock"
+		);
+
+		let published: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+		assert_eq!(published.len(), 2, "cancel and terminal events: {published:?}");
+		assert_eq!(published[0].status, ReconcileState::Running);
+		assert!(published[0].cancel_requested);
+		assert_eq!(published[1].status, ReconcileState::Completed);
 	}
 
 	#[tokio::test]
