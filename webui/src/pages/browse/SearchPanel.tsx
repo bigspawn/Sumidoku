@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Search, SearchX, TriangleAlert } from 'lucide-react';
@@ -55,6 +55,10 @@ function sourceMatches(s: Source, f: GlobalSearchFilterPrefs): boolean {
 	);
 }
 
+function busyKey(m: SearchManga): string {
+	return `${m.sourceId}:${m.key}`;
+}
+
 export function SearchPanel({
 	active,
 	initialQuery = '',
@@ -107,32 +111,40 @@ export function SearchPanel({
 		return map;
 	}, [search.data]);
 
-	const register = useRegisterManga();
+	const { mutateAsync: registerManga } = useRegisterManga();
 	// The busy state uses a `<sourceId>:<key>` composite key: different sources can collide on the same key, and a bare key would cross-mark them
 	const [pendingKey, setPendingKey] = useState<string | null>(null);
+	const pendingRef = useRef<string | null>(null);
 
-	async function openEntry(m: SearchManga) {
-		if (m.id) {
-			navigate(`/manga/${m.id}`);
-			return;
-		}
-		// Every entry of an aggregate result carries its own sourceId, so registration must land on its owning source
-		const owner = m.sourceId;
-		if (owner === undefined || pendingKey) return;
-		setPendingKey(`${owner}:${m.key}`);
-		try {
-			const { id } = await register.mutateAsync({ sourceId: owner, manga: m });
-			navigate(`/manga/${id}`);
-		} catch {
-			// client already popped an error toast
-		} finally {
-			setPendingKey(null);
-		}
-	}
+	const openEntry = useCallback(
+		async (m: SearchManga) => {
+			if (m.id) {
+				navigate(`/manga/${m.id}`);
+				return;
+			}
+			// Every entry of an aggregate result carries its own sourceId, so registration must land on its owning source
+			const owner = m.sourceId;
+			if (owner === undefined || pendingRef.current) return;
+			const key = `${owner}:${m.key}`;
+			pendingRef.current = key;
+			setPendingKey(key);
+			try {
+				const { id } = await registerManga({ sourceId: owner, manga: m });
+				navigate(`/manga/${id}`);
+			} catch {
+				// client already popped an error toast
+			} finally {
+				pendingRef.current = null;
+				setPendingKey(null);
+			}
+		},
+		[navigate, registerManga]
+	);
 
-	function busyKey(m: SearchManga): string {
-		return `${m.sourceId}:${m.key}`;
-	}
+	const onViewAll = useCallback(
+		(sourceId: number) => navigate(`/browse/${sourceId}?q=${encodeURIComponent(query)}`),
+		[navigate, query]
+	);
 
 	function cycle(group: FilterGroup, key: string) {
 		setFilters((cur) => {
@@ -244,10 +256,10 @@ export function SearchPanel({
 								key={s.id}
 								source={s}
 								result={resultsById.get(s.id)}
-								pendingKey={pendingKey}
+								pendingKey={pendingKey !== null && pendingKey.startsWith(`${s.id}:`) ? pendingKey : null}
 								busyKey={busyKey}
-								onOpen={(m) => void openEntry(m)}
-								onViewAll={() => navigate(`/browse/${s.id}?q=${encodeURIComponent(query)}`)}
+								onOpen={openEntry}
+								onViewAll={onViewAll}
 							/>
 						))
 					)}
@@ -257,7 +269,7 @@ export function SearchPanel({
 	);
 }
 
-function SourceSection({
+const SourceSection = memo(function SourceSection({
 	source,
 	result,
 	pendingKey,
@@ -270,7 +282,7 @@ function SourceSection({
 	pendingKey: string | null;
 	busyKey: (m: SearchManga) => string;
 	onOpen: (m: SearchManga) => void;
-	onViewAll: () => void;
+	onViewAll: (sourceId: number) => void;
 }) {
 	const { t } = useTranslation();
 	return (
@@ -279,7 +291,7 @@ function SourceSection({
 				<div className="home-section__titles">
 					<h2 className="home-section__title">{source.name}</h2>
 				</div>
-				<Button size="sm" onClick={onViewAll}>
+				<Button size="sm" onClick={() => onViewAll(source.id)}>
 					{t('search.viewAll')}
 				</Button>
 			</header>
@@ -308,4 +320,4 @@ function SourceSection({
 			)}
 		</section>
 	);
-}
+});
