@@ -28,6 +28,17 @@ export function formatDownloadProgress({ downloaded, total }: DownloadProgress):
 	return `${counts} · ${percent}%`;
 }
 
+/**
+ * Ids of the loaded chapters for gating download events. `null` accepts every
+ * event: before the first load and while a refresh has only placeholder rows.
+ */
+export function chapterEventFilter(
+	chapters: readonly Pick<ChapterWithDownload, 'id'>[] | undefined
+): Set<number> | null {
+	if (!chapters || chapters.some((c) => c.id < 0)) return null;
+	return new Set(chapters.map((c) => c.id));
+}
+
 export function downloadActivitySnapshot(
 	downloads: readonly Download[],
 	mangaId: number
@@ -129,14 +140,10 @@ export function createMangaDownloadEventHandlers(
 		invalidate: (queryKey: readonly unknown[]) => void;
 		setActivity: (chapterId: number, activity: MangaDownloadActivity | null) => void;
 		syncActivity: (downloads: readonly Download[]) => void;
-		/** Chapters not loaded yet accept every event; once loaded, foreign chapters are ignored */
-		isChapter?: (chapterId: number) => boolean;
 	}
 ) {
-	const isChapter = actions.isChapter ?? (() => true);
 	return {
 		onDownload(event: DownloadChapterEvent) {
-			if (!isChapter(event.chapterId)) return;
 			const status = EVENT_STATUS[event.type];
 			if (status === 'downloading') {
 				actions.setActivity(event.chapterId, {

@@ -26,7 +26,7 @@ import {
 import type { ChapterWithDownload, Download, FilterValue, SourceFilter } from '../api/types';
 import type { DownloadChapterEvent, EventSnapshot } from '../api/protocol';
 import { sse } from '../api/sse';
-import { createMangaDownloadEventHandlers, downloadActivitySnapshot, mergeDownloadResponse } from '../lib/downloadEvents';
+import { chapterEventFilter, createMangaDownloadEventHandlers, downloadActivitySnapshot, mergeDownloadResponse } from '../lib/downloadEvents';
 import type { MangaDownloadActivity } from '../lib/downloadEvents';
 import { selectDownloadChapterIds } from '../lib/downloadRules';
 import type { DownloadRule } from '../lib/downloadRules';
@@ -159,7 +159,7 @@ export default function MangaDetailPage() {
 	const isLocal = sourceQuery.data?.kind === 'local';
 	const filtersQuery = useSourceFilters(manga?.sourceId ?? 0, manga !== null && !isLocal);
 	const chapterIds = useMemo(
-		() => (chaptersQuery.data ? new Set(chaptersQuery.data.map((c) => c.id)) : null),
+		() => chapterEventFilter(chaptersQuery.data),
 		[chaptersQuery.data]
 	);
 	const chapterIdsRef = useRef<Set<number> | null>(null);
@@ -252,10 +252,6 @@ export default function MangaDetailPage() {
 			},
 			syncActivity: (downloads) => {
 				setDlActivity(downloadActivitySnapshot(downloads, mangaId));
-			},
-			isChapter: (chapterId) => {
-				const ids = chapterIdsRef.current;
-				return ids === null || ids.has(chapterId);
 			}
 		});
 		const unsubDownload = sse.on('download', (msg) => {
