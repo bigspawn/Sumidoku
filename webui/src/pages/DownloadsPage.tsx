@@ -242,6 +242,8 @@ export default function DownloadsPage() {
 		if (next === view.group) return;
 		setView({ group: next, limit: PORTION_STEP });
 		setSelected(new Set());
+		// At the bottom the new list's end stays in view, and the observer never fires again.
+		window.scrollTo(0, 0);
 	}
 
 	function loadMore() {
