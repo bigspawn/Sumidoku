@@ -14,6 +14,13 @@ import type { DownloadChapterEvent, EventSnapshot } from '../api/protocol';
 import { chapterLabel } from '../lib/format';
 import { applyDownloadEvent, applyRetrySuccess, formatDownloadProgress, mergeDownloadResponse } from '../lib/downloadEvents';
 import {
+	downloadGroupButtons,
+	downloadGroupCounts,
+	groupDownloads,
+	resolveDownloadGroup
+} from '../lib/downloadGroups';
+import type { DownloadGroup } from '../lib/downloadGroups';
+import {
 	BatchActionBar,
 	Button,
 	Chip,
@@ -21,6 +28,7 @@ import {
 	IconButton,
 	PageHeader,
 	ProgressBar,
+	SegmentedControl,
 	Skeleton,
 	pushToast
 } from '../components';
@@ -28,7 +36,13 @@ import type { ChipColor } from '../components';
 import { sse } from '../api/sse';
 import './downloads.css';
 
-const ORDER: DownloadStatus[] = ['queued', 'downloading', 'paused', 'error', 'finished'];
+const GROUP_LABEL_KEYS: Record<DownloadGroup, string> = {
+	all: 'downloads.groupAll',
+	active: 'downloads.groupActive',
+	errors: 'downloads.groupErrors',
+	queue: 'downloads.groupQueue',
+	finished: 'downloads.groupFinished'
+};
 
 const STATUS_META: Record<DownloadStatus, { labelKey: string; color: ChipColor }> = {
 	queued: { labelKey: 'downloads.statusQueued', color: 'default' },
@@ -48,6 +62,7 @@ export default function DownloadsPage() {
 	const [selecting, setSelecting] = useState(false);
 	const [selected, setSelected] = useState<Set<number>>(new Set());
 	const [batchBusy, setBatchBusy] = useState(false);
+	const [group, setGroup] = useState<DownloadGroup>('all');
 
 	const start = useDownloadsStart();
 	const stop = useDownloadsStop();
@@ -145,23 +160,27 @@ export default function DownloadsPage() {
 		// applyItems/refreshMissing only touch refs and setState, so the first-render closure is fine; subscribe once
 	}, []);
 
-	const sorted = useMemo(
-		() =>
-			[...items].sort(
-				(a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || b.updatedAt - a.updatedAt
-			),
-		[items]
-	);
+	const grouped = useMemo(() => groupDownloads(items), [items]);
+	const counts = useMemo(() => downloadGroupCounts(items), [items]);
+	const shownGroup = resolveDownloadGroup(group, counts);
+	const shown = grouped[shownGroup];
+
+	useEffect(() => {
+		if (group === 'errors' && counts.errors === 0) {
+			setGroup('all');
+			setSelected(new Set());
+		}
+	}, [group, counts.errors]);
 
 	// Clearing hides terminal entries from this list while retaining downloaded files for offline reading.
 	const hasClearable = items.some((it) => it.status === 'finished' || it.status === 'error');
 
 	// Selection is derived against the live list, so rows removed by events never linger in the count
 	const selectedItems = useMemo(
-		() => sorted.filter((it) => selected.has(it.chapterId)),
-		[sorted, selected]
+		() => shown.filter((it) => selected.has(it.chapterId)),
+		[shown, selected]
 	);
-	const allSelected = sorted.length > 0 && sorted.every((it) => selected.has(it.chapterId));
+	const allSelected = shown.length > 0 && shown.every((it) => selected.has(it.chapterId));
 	const selectedErrors = useMemo(
 		() => selectedItems.filter((it) => it.status === 'error'),
 		[selectedItems]
@@ -198,7 +217,13 @@ export default function DownloadsPage() {
 	}
 
 	function toggleAll() {
-		setSelected(allSelected ? new Set() : new Set(sorted.map((it) => it.chapterId)));
+		setSelected(allSelected ? new Set() : new Set(shown.map((it) => it.chapterId)));
+	}
+
+	function changeGroup(next: DownloadGroup) {
+		if (next === group) return;
+		setGroup(next);
+		setSelected(new Set());
 	}
 
 	function exitSelect() {
@@ -241,8 +266,8 @@ export default function DownloadsPage() {
 
 	// Clearing or deleting the last task while selecting would leave a dead selection bar
 	useEffect(() => {
-		if (selecting && sorted.length === 0) exitSelect();
-	}, [selecting, sorted.length]);
+		if (selecting && shown.length === 0) exitSelect();
+	}, [selecting, shown.length]);
 
 	return (
 		<div className="page container">
@@ -278,7 +303,7 @@ export default function DownloadsPage() {
 							<Button disabled={busy || !hasClearable} onClick={() => void clearFinished()}>
 								{t('downloads.clearFinished')}
 							</Button>
-							<Button disabled={sorted.length === 0} onClick={() => setSelecting(true)}>
+							<Button disabled={shown.length === 0} onClick={() => setSelecting(true)}>
 								{t('downloads.select')}
 							</Button>
 						</>
@@ -287,21 +312,35 @@ export default function DownloadsPage() {
 			/>
 			<p className="faint downloads-clear-hint">{t('downloads.clearFinishedHint')}</p>
 
+			<div className="downloads-groups">
+				<SegmentedControl
+					aria-label={t('downloads.groupAria')}
+					options={downloadGroupButtons(counts).map((key) => ({
+						value: key,
+						label: `${t(GROUP_LABEL_KEYS[key])} ${counts[key]}`
+					}))}
+					value={shownGroup}
+					onChange={changeGroup}
+				/>
+			</div>
+
 			{loading ? (
 				<div className="downloads-list">
 					{Array.from({ length: 4 }, (_, i) => (
 						<Skeleton key={i} height={72} />
 					))}
 				</div>
-			) : sorted.length === 0 ? (
+			) : grouped.all.length === 0 ? (
 				<EmptyState
 					icon={DownloadIcon}
 					title={t('downloads.emptyTitle')}
 					hint={t('downloads.emptyHint')}
 				/>
+			) : shown.length === 0 ? (
+				<p className="faint downloads-groups__empty">{t('downloads.groupEmpty')}</p>
 			) : (
 				<div className={selecting ? 'downloads-list downloads-list--selecting' : 'downloads-list'}>
-					{sorted.map((it) => {
+					{shown.map((it) => {
 						const meta = STATUS_META[it.status];
 						const chapterName = chapterLabel({
 							volume_number: it.volumeNumber,
