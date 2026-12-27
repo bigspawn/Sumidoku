@@ -73,6 +73,57 @@ test('mixed list orders active, errors, queue including paused, then finished wi
 	);
 });
 
+test('same-second queue from one manga sent newest first comes out oldest chapter first', () => {
+	const grouped = groupDownloads([
+		download(134, 'queued', { mangaId: 1, chapterNumber: 134, createdAt: 1000 }),
+		download(60, 'queued', { mangaId: 1, chapterNumber: 60, createdAt: 1000 }),
+		download(100, 'queued', { mangaId: 1, chapterNumber: 100, createdAt: 1000 })
+	]);
+
+	assert.deepEqual(grouped.queue.map((it) => it.chapterId), [60, 100, 134]);
+});
+
+test('same-second queue keeps fractional chapter numbers in order', () => {
+	const grouped = groupDownloads([
+		download(1, 'queued', { chapterNumber: 57, createdAt: 1000 }),
+		download(2, 'queued', { chapterNumber: 56.5, createdAt: 1000 }),
+		download(3, 'queued', { chapterNumber: 56, createdAt: 1000 })
+	]);
+
+	assert.deepEqual(grouped.queue.map((it) => it.chapterNumber), [56, 56.5, 57]);
+});
+
+test('same-second queue puts null chapter numbers last', () => {
+	const grouped = groupDownloads([
+		download(1, 'queued', { chapterNumber: null, createdAt: 1000 }),
+		download(2, 'queued', { chapterNumber: 57, createdAt: 1000 }),
+		download(3, 'queued', { chapterNumber: null, createdAt: 1000 }),
+		download(4, 'queued', { chapterNumber: 56, createdAt: 1000 })
+	]);
+
+	assert.deepEqual(grouped.queue.map((it) => it.chapterId), [4, 2, 1, 3]);
+});
+
+test('same-second queue groups different manga without interleaving them', () => {
+	const grouped = groupDownloads([
+		download(201, 'queued', { mangaId: 2, chapterNumber: 1, createdAt: 1000 }),
+		download(101, 'queued', { mangaId: 1, chapterNumber: 10, createdAt: 1000 }),
+		download(202, 'queued', { mangaId: 2, chapterNumber: 2, createdAt: 1000 }),
+		download(102, 'queued', { mangaId: 1, chapterNumber: 9, createdAt: 1000 })
+	]);
+
+	assert.deepEqual(grouped.queue.map((it) => it.chapterId), [102, 101, 201, 202]);
+});
+
+test('earlier createdAt still wins over a lower chapter number', () => {
+	const grouped = groupDownloads([
+		download(10, 'queued', { chapterNumber: 10, createdAt: 1001 }),
+		download(60, 'queued', { chapterNumber: 60, createdAt: 1000 })
+	]);
+
+	assert.deepEqual(grouped.queue.map((it) => it.chapterNumber), [60, 10]);
+});
+
 test('counts cover mixed and empty lists and follow a row through queued, downloading and finished', () => {
 	assert.deepEqual(downloadGroupCounts(MIXED), {
 		all: 11,

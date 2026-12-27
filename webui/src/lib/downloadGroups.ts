@@ -35,13 +35,22 @@ export function groupDownloads(items: readonly Download[]): Record<DownloadGroup
 		buckets[groupOf(item.status)].push({ item, index });
 	});
 
-	const byCreatedAt = (a: { item: Download; index: number }, b: { item: Download; index: number }) =>
-		a.item.createdAt - b.item.createdAt || a.index - b.index;
+	const byChapterNumber = (a: number | null, b: number | null) => {
+		if (a === b) return 0;
+		if (a === null) return 1;
+		if (b === null) return -1;
+		return a - b;
+	};
+	const byQueueOrder = (a: { item: Download; index: number }, b: { item: Download; index: number }) =>
+		a.item.createdAt - b.item.createdAt ||
+		a.item.mangaId - b.item.mangaId ||
+		byChapterNumber(a.item.chapterNumber, b.item.chapterNumber) ||
+		a.index - b.index;
 	const byUpdatedAtDesc = (a: { item: Download; index: number }, b: { item: Download; index: number }) =>
 		b.item.updatedAt - a.item.updatedAt || a.index - b.index;
 
-	buckets.active.sort(byCreatedAt);
-	buckets.queue.sort(byCreatedAt);
+	buckets.active.sort(byQueueOrder);
+	buckets.queue.sort(byQueueOrder);
 	buckets.errors.sort(byUpdatedAtDesc);
 	buckets.finished.sort(byUpdatedAtDesc);
 
