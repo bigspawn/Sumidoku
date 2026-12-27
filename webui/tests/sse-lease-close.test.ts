@@ -119,6 +119,8 @@ test('a lease that is not allowed closes the EventSource at once, including whil
 		assert.ok(waiting);
 		assert.equal(waiting.closed, false);
 		held();
+		t.mock.timers.tick(500);
+		assert.equal(waiting.closed, false);
 		const lateDisabled = acquireSseConnection(false);
 		assert.equal(waiting.closed, true);
 		const reopened = acquireSseConnection(true);
