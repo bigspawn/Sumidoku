@@ -74,6 +74,7 @@ import type {
 } from './protocol';
 import { sse } from './sse';
 import type { TriStateSelection } from '../lib/triState';
+import { markChapterDownloaded } from '../lib/downloadEvents';
 import { clearReaderOverrides } from '../pages/reader/overrideStore';
 
 export const queryClient = new QueryClient({
@@ -713,9 +714,22 @@ export function subscribeChapterCacheEvents(qc: QueryClient): () => void {
 	const unsubscribeDownload = sse.on('download', (data) => {
 		const event = data as Partial<DownloadChapterEvent>;
 		if (event.type !== 'progress') void qc.invalidateQueries({ queryKey: qk.downloadSummary });
-		if (event.type !== 'finished' || !Number.isSafeInteger(event.chapterId)) return;
-		void qc.invalidateQueries({ queryKey: ['chapter', event.chapterId, 'pages'] });
+		const chapterId = event.chapterId;
+		if (event.type !== 'finished' || typeof chapterId !== 'number' || !Number.isSafeInteger(chapterId)) return;
+		void qc.invalidateQueries({ queryKey: ['chapter', chapterId, 'pages'] });
 		void qc.invalidateQueries({ queryKey: qk.chapterCache });
+		for (const query of qc.getQueryCache().getAll()) {
+			const [scope, mangaId, section] = query.queryKey;
+			if (
+				query.queryKey.length !== 3 ||
+				scope !== 'manga' ||
+				typeof mangaId !== 'number' ||
+				section !== 'chapters'
+			) continue;
+			const chapters = query.state.data as ChapterWithDownload[] | undefined;
+			if (!Array.isArray(chapters) || !chapters.some((chapter) => chapter.id === chapterId)) continue;
+			qc.setQueryData(query.queryKey, markChapterDownloaded(chapters, chapterId));
+		}
 	});
 	const unsubscribeRunning = sse.on('running', () => {
 		void qc.invalidateQueries({ queryKey: qk.downloadSummary });
