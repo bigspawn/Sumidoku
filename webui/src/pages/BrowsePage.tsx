@@ -34,12 +34,14 @@ import {
 	useUpdateSource
 } from '../api/hooks';
 import type { Source } from '../api/types';
+import { portionRows, usePortion } from '../lib/portion';
 import { compareSourceName, contentRatingColor, contentRatingLabel, languageLabel } from '../lib/source';
 import {
 	Button,
 	Chip,
 	EmptyState,
 	IconButton,
+	InfiniteList,
 	MenuButton,
 	Modal,
 	PageHeader,
@@ -333,6 +335,8 @@ export function SourceCard({
 	);
 }
 
+const BROWSE_ALL_RESET_KEY = 'all';
+
 export default function BrowsePage() {
 	const { t } = useTranslation();
 	const sources = useSources();
@@ -357,6 +361,8 @@ export default function BrowsePage() {
 
 	// Installed sources sort alphabetically by name; the pinned section sorts separately by pinOrder
 	const all = useMemo(() => [...(sources.data ?? [])].sort(compareSourceName), [sources.data]);
+	const portion = usePortion('browse-sources', BROWSE_ALL_RESET_KEY);
+	const allPortion = useMemo(() => portionRows(all, portion.limit), [all, portion.limit]);
 	// Internal sources (local/opds instances) group into their own section; pinning stays an opt-in on top
 	const internalSources = all.filter((s) => s.kind !== 'aidoku');
 	const hasLocal = all.some((s) => s.kind === 'local');
@@ -630,17 +636,25 @@ export default function BrowsePage() {
 						// when any section appears above, the full list needs an "All" heading to set it apart
 						<h2 className="browse__section">{t('browse.sectionAll')}</h2>
 					)}
-					<div className="source-list">
-						{all.map((s) => (
-							<SourceCard
-								key={s.id}
-								source={s}
-								onTogglePin={(s) => void togglePin(s)}
-								onToggleEnabled={(s) => void toggleEnabled(s)}
-								onDelete={setPendingDelete}
-							/>
-						))}
-					</div>
+					<InfiniteList
+						key={BROWSE_ALL_RESET_KEY}
+						hasNextPage={allPortion.more}
+						isFetching={false}
+						endText=""
+						onLoadMore={portion.more}
+					>
+						<div className="source-list">
+							{allPortion.rows.map((s) => (
+								<SourceCard
+									key={s.id}
+									source={s}
+									onTogglePin={(s) => void togglePin(s)}
+									onToggleEnabled={(s) => void toggleEnabled(s)}
+									onDelete={setPendingDelete}
+								/>
+							))}
+						</div>
+					</InfiniteList>
 				</>
 			))}
 
