@@ -129,10 +129,14 @@ export function createMangaDownloadEventHandlers(
 		invalidate: (queryKey: readonly unknown[]) => void;
 		setActivity: (chapterId: number, activity: MangaDownloadActivity | null) => void;
 		syncActivity: (downloads: readonly Download[]) => void;
+		/** Chapters not loaded yet accept every event; once loaded, foreign chapters are ignored */
+		isChapter?: (chapterId: number) => boolean;
 	}
 ) {
+	const isChapter = actions.isChapter ?? (() => true);
 	return {
 		onDownload(event: DownloadChapterEvent) {
+			if (!isChapter(event.chapterId)) return;
 			const status = EVENT_STATUS[event.type];
 			if (status === 'downloading') {
 				actions.setActivity(event.chapterId, {
@@ -150,6 +154,10 @@ export function createMangaDownloadEventHandlers(
 			actions.setChapters((chapters) => markChapterDownloaded(chapters, event.chapterId));
 			actions.invalidate(chaptersKey);
 			actions.invalidate(libraryKey);
+		},
+		/** The REST answer only seeds download activity; it must not refresh chapters */
+		onRestSnapshot(downloads: readonly Download[]) {
+			actions.syncActivity(downloads);
 		},
 		onSnapshot(downloads: readonly Download[]) {
 			actions.syncActivity(downloads);

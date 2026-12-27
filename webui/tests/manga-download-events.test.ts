@@ -130,14 +130,63 @@ test('snapshot clears terminal chapters without clearing active downloads', () =
 	]));
 });
 
+test('the REST answer only updates activity while a real SSE snapshot also refreshes chapters', () => {
+	const h = harness([chapter(7)]);
+
+	h.handlers.onRestSnapshot([download(7, 'downloading')]);
+	assert.deepEqual(h.invalidated, []);
+	assert.deepEqual(h.getActivity().get(7), {
+		status: 'downloading',
+		progress: { downloaded: 1, total: 10 }
+	});
+
+	h.handlers.onSnapshot([download(7, 'downloading')]);
+	assert.deepEqual(h.invalidated, [chaptersKey]);
+});
+
+test('an event of a chapter outside this manga changes no state', () => {
+	let activity = new Map<number, MangaDownloadActivity>([
+		[7, { status: 'queued', progress: null }]
+	]);
+	const same = activity;
+	let changes = 0;
+	const handlers = createMangaDownloadEventHandlers(chaptersKey, libraryKey, {
+		setChapters: () => {
+			changes += 1;
+		},
+		invalidate: () => {
+			changes += 1;
+		},
+		setActivity: (chapterId, value) => {
+			changes += 1;
+			const next = new Map(activity);
+			if (value) next.set(chapterId, value);
+			else next.delete(chapterId);
+			activity = next;
+		},
+		syncActivity: () => {},
+		isChapter: (chapterId) => chapterId === 7
+	});
+
+	handlers.onDownload({ type: 'progress', chapterId: 99, downloaded: 2, total: 10 });
+	handlers.onDownload({ type: 'finished', chapterId: 99, downloaded: 10, total: 10 });
+
+	assert.equal(changes, 0);
+	assert.equal(activity, same);
+	assert.equal(activity.has(7), true);
+	assert.equal(activity.has(99), false);
+});
+
 test('manga detail merges REST seeding with events and cleans up subscriptions', () => {
 	const source = readFileSync(new URL('../src/pages/MangaDetailPage.tsx', import.meta.url), 'utf8');
 	assert.match(source, /createMangaDownloadEventHandlers\(qk\.chapters\(mangaId\), qk\.library/);
+	assert.match(source, /isChapter: \(chapterId\) =>/);
 	assert.match(source, /sse\.on\('download'/);
+	assert.match(source, /chapterIdsRef\.current/);
 	assert.match(source, /sse\.on\('snapshot', \(msg\) =>/);
 	assert.match(source, /handlers\.onSnapshot\(\(msg as EventSnapshot\)\.downloads\)/);
 	assert.match(source, /pendingEvents\.set\(event\.chapterId, event\)/);
-	assert.match(source, /handlers\.onSnapshot\(mergeDownloadResponse\(\[\], downloads, pendingEvents\)\)/);
+	assert.match(source, /handlers\.onRestSnapshot\(mergeDownloadResponse\(\[\], downloads, pendingEvents\)\)/);
 	assert.match(source, /receivedSnapshot = true/);
 	assert.doesNotMatch(source, /receivedEvent/);
 	assert.match(source, /unsubDownload\(\);\s*unsubSnapshot\(\);/);

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
@@ -32,6 +32,7 @@ import { selectDownloadChapterIds } from '../lib/downloadRules';
 import type { DownloadRule } from '../lib/downloadRules';
 import { chapterLabel, statusText } from '../lib/format';
 import { hasHistoryBack } from '../lib/navigation';
+import { portionRows, usePortion } from '../lib/portion';
 import {
 	applyPrefs,
 	loadPrefs,
@@ -46,6 +47,7 @@ import {
 	Cover,
 	EmptyState,
 	IconButton,
+	InfiniteList,
 	Input,
 	Modal,
 	MenuButton,
@@ -91,6 +93,17 @@ const SORT_OPTIONS: { value: SortKey; labelKey: string }[] = [
 	{ value: 'chapter', labelKey: 'mangaDetail.sortChapter' },
 	{ value: 'date', labelKey: 'mangaDetail.sortDate' }
 ];
+
+interface ChapterRowHandlers {
+	activate: (chapter: ChapterWithDownload) => void;
+	download: (chapter: ChapterWithDownload) => void;
+	toggleBookmark: (chapter: ChapterWithDownload) => void;
+	markRead: (chapter: ChapterWithDownload) => void;
+	markUnread: (chapter: ChapterWithDownload) => void;
+	markPreviousRead: (chapter: ChapterWithDownload) => void;
+	markPreviousUnread: (chapter: ChapterWithDownload) => void;
+	removeDownload: (chapter: ChapterWithDownload) => void;
+}
 
 // Author/artist search capability mirrors Aidoku supportsAuthorSearch: the manifest declaration wins;
 // only when undeclared (undefined) does it fall back to inferring from the filter list (a text filter with the same id suffices)
@@ -144,7 +157,14 @@ export default function MangaDetailPage() {
 	const sourceQuery = useSource(manga?.sourceId ?? 0);
 	// The local source has no filters concept (the endpoint returns 501 unsupported), so the query is not issued
 	const isLocal = sourceQuery.data?.kind === 'local';
-	const filtersQuery = useSourceFilters(manga?.sourceId ?? 0, !isLocal);
+	const filtersQuery = useSourceFilters(manga?.sourceId ?? 0, manga !== null && !isLocal);
+	const chapterIds = useMemo(
+		() => (chaptersQuery.data ? new Set(chaptersQuery.data.map((c) => c.id)) : null),
+		[chaptersQuery.data]
+	);
+	const chapterIdsRef = useRef<Set<number> | null>(null);
+	chapterIdsRef.current = chapterIds;
+	const handlersRef = useRef<ChapterRowHandlers | null>(null);
 
 	const [descOpen, setDescOpen] = useState(false);
 	// Tags wrap onto rows; past two rows the list clamps to the measured third-row top and a toggle
@@ -232,10 +252,16 @@ export default function MangaDetailPage() {
 			},
 			syncActivity: (downloads) => {
 				setDlActivity(downloadActivitySnapshot(downloads, mangaId));
+			},
+			isChapter: (chapterId) => {
+				const ids = chapterIdsRef.current;
+				return ids === null || ids.has(chapterId);
 			}
 		});
 		const unsubDownload = sse.on('download', (msg) => {
 			const event = msg as DownloadChapterEvent;
+			const ids = chapterIdsRef.current;
+			if (ids !== null && !ids.has(event.chapterId)) return;
 			pendingEvents.set(event.chapterId, event);
 			handlers.onDownload(event);
 		});
@@ -245,10 +271,10 @@ export default function MangaDetailPage() {
 			handlers.onSnapshot((msg as EventSnapshot).downloads);
 		});
 		// Only a real snapshot replaces the REST seed; ordinary events merge into it instead of suppressing it.
-		void api<Download[]>('/downloads')
+		void api<Download[]>(`/downloads?mangaId=${mangaId}`)
 			.then((downloads) => {
 				if (active && !receivedSnapshot) {
-					handlers.onSnapshot(mergeDownloadResponse([], downloads, pendingEvents));
+					handlers.onRestSnapshot(mergeDownloadResponse([], downloads, pendingEvents));
 					pendingEvents.clear();
 				}
 			})
@@ -314,6 +340,13 @@ export default function MangaDetailPage() {
 		}
 		return list;
 	}, [chapters, prefs, search]);
+
+	const resetKey = useMemo(
+		() => JSON.stringify([mangaId, prefs, search]),
+		[mangaId, prefs, search]
+	);
+	const portion = usePortion('manga-chapters', resetKey);
+	const drawn = useMemo(() => portionRows(visible, portion.limit), [visible, portion.limit]);
 
 	const continueCh = useMemo(() => {
 		const readable = (c: ChapterWithDownload) => !c.trashed && (!c.locked || !!c.isDownloaded);
@@ -503,6 +536,15 @@ export default function MangaDetailPage() {
 		applyRead([c.id], false, (n) => t('mangaDetail.markedUnread', { count: n }));
 	}
 
+	function toggleBookmark(c: ChapterWithDownload) {
+		if (c.id < 0) return;
+		updateChapter.mutate({ id: c.id, mangaId, isBookmarked: !c.isBookmarked });
+	}
+
+	function removeDownload(c: ChapterWithDownload) {
+		openRemoveDownload([c.id]);
+	}
+
 	// Aidoku's MARK_PREVIOUS: everything displayed below the tapped row (display-relative, so with the
 	// default descending sort that is every older chapter); placeholder refresh rows (negative ids) skip
 	function markPrevious(c: ChapterWithDownload, isRead: boolean) {
@@ -538,6 +580,51 @@ export default function MangaDetailPage() {
 			onSuccess: (res) => setDownloadRuleQueued(res.queued.length)
 		});
 	}
+
+	// Row callbacks stay the same functions for the life of the page so memo skips untouched rows;
+	// the ref always points at the latest render's handlers.
+	handlersRef.current = {
+		activate,
+		download: downloadChapter,
+		toggleBookmark,
+		markRead,
+		markUnread,
+		markPreviousRead: (c) => markPrevious(c, true),
+		markPreviousUnread: (c) => markPrevious(c, false),
+		removeDownload
+	};
+	const onActivate = useCallback(
+		(c: ChapterWithDownload) => handlersRef.current?.activate(c),
+		[]
+	);
+	const onDownload = useCallback(
+		(c: ChapterWithDownload) => handlersRef.current?.download(c),
+		[]
+	);
+	const onToggleBookmark = useCallback(
+		(c: ChapterWithDownload) => handlersRef.current?.toggleBookmark(c),
+		[]
+	);
+	const onMarkRead = useCallback(
+		(c: ChapterWithDownload) => handlersRef.current?.markRead(c),
+		[]
+	);
+	const onMarkUnread = useCallback(
+		(c: ChapterWithDownload) => handlersRef.current?.markUnread(c),
+		[]
+	);
+	const onMarkPreviousRead = useCallback(
+		(c: ChapterWithDownload) => handlersRef.current?.markPreviousRead(c),
+		[]
+	);
+	const onMarkPreviousUnread = useCallback(
+		(c: ChapterWithDownload) => handlersRef.current?.markPreviousUnread(c),
+		[]
+	);
+	const onRemoveDownload = useCallback(
+		(c: ChapterWithDownload) => handlersRef.current?.removeDownload(c),
+		[]
+	);
 
 	if (mangaQuery.isPending) {
 		return (
@@ -1046,34 +1133,40 @@ export default function MangaDetailPage() {
 				) : visible.length === 0 ? (
 					<EmptyState icon={Search} title={t('mangaDetail.noMatch')} hint={t('mangaDetail.noMatchHint')} />
 				) : (
-					<div className={selecting ? 'manga-chaps__list--selecting' : undefined}>
-					{visible.map((c, i) => (
-						<ChapterRow
-							key={c.id}
-							chapter={c}
-							selecting={selecting}
-							selected={selected.has(c.id)}
-							onActivate={() => activate(c)}
-							dlState={dlStateOf(c)}
-							downloadProgress={dlActivity.get(c.id)?.progress ?? undefined}
-							onDownload={() => downloadChapter(c)}
-							hideDownload={isLocal}
-							onToggleBookmark={() => {
-								if (c.id < 0) return;
-								updateChapter.mutate({ id: c.id, mangaId, isBookmarked: !c.isBookmarked });
-							}}
-							bookmarkPending={
-								updateChapter.isPending && updateChapter.variables?.id === c.id
-							}
-							onMarkRead={() => markRead(c)}
-							onMarkUnread={() => markUnread(c)}
-							onMarkPreviousRead={i < visible.length - 1 ? () => markPrevious(c, true) : undefined}
-							onMarkPreviousUnread={i < visible.length - 1 ? () => markPrevious(c, false) : undefined}
-							onRemoveDownload={c.hasFinishedDownload ? () => openRemoveDownload([c.id]) : undefined}
-							markPending={batchChapters.isPending}
-						/>
-					))}
-					</div>
+					<InfiniteList
+						key={resetKey}
+						hasNextPage={drawn.more}
+						isFetching={false}
+						endText=""
+						onLoadMore={portion.more}
+					>
+						<div className={selecting ? 'manga-chaps__list--selecting' : undefined}>
+						{drawn.rows.map((c) => (
+							<ChapterRow
+								key={c.id}
+								chapter={c}
+								selecting={selecting}
+								selected={selected.has(c.id)}
+								onActivate={onActivate}
+								dlState={dlStateOf(c)}
+								downloadProgress={dlActivity.get(c.id)?.progress ?? undefined}
+								onDownload={onDownload}
+								hideDownload={isLocal}
+								onToggleBookmark={onToggleBookmark}
+								bookmarkPending={
+									updateChapter.isPending && updateChapter.variables?.id === c.id
+								}
+								onMarkRead={onMarkRead}
+								onMarkUnread={onMarkUnread}
+								isLast={c === visible[visible.length - 1]}
+								onMarkPreviousRead={onMarkPreviousRead}
+								onMarkPreviousUnread={onMarkPreviousUnread}
+								onRemoveDownload={onRemoveDownload}
+								markPending={batchChapters.isPending}
+							/>
+						))}
+						</div>
+					</InfiniteList>
 				)}
 			</div>
 

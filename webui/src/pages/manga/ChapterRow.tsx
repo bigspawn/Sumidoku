@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Bookmark, Check, CheckCircle2, Download, FileDown, ListChecks, ListMinus, Lock, MinusCircle, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { chapterFileUrl } from '../../api/client';
@@ -25,25 +26,26 @@ interface ChapterRowProps {
 	selecting: boolean;
 	selected: boolean;
 	/** Normal mode enters reading, select mode toggles selection */
-	onActivate: () => void;
+	onActivate: (chapter: ChapterWithDownload) => void;
 	dlState: ChapterDlState;
 	downloadProgress?: DownloadProgress;
-	onDownload: () => void;
+	onDownload: (chapter: ChapterWithDownload) => void;
 	/** A local manga's files are already on disk, so no download entry is rendered */
 	hideDownload?: boolean;
-	onToggleBookmark: () => void;
+	onToggleBookmark: (chapter: ChapterWithDownload) => void;
 	bookmarkPending: boolean;
 	// Aidoku's per-chapter read marking (MangaView context menu); entries hide by their own conditions
-	onMarkRead?: () => void;
-	onMarkUnread?: () => void;
+	onMarkRead?: (chapter: ChapterWithDownload) => void;
+	onMarkUnread?: (chapter: ChapterWithDownload) => void;
 	/** Mark-previous targets the rows below this one in the visible list, so it hides on the last row (Aidoku: !last) */
-	onMarkPreviousRead?: () => void;
-	onMarkPreviousUnread?: () => void;
-	onRemoveDownload?: () => void;
+	onMarkPreviousRead?: (chapter: ChapterWithDownload) => void;
+	onMarkPreviousUnread?: (chapter: ChapterWithDownload) => void;
+	isLast?: boolean;
+	onRemoveDownload?: (chapter: ChapterWithDownload) => void;
 	markPending?: boolean;
 }
 
-export function ChapterRow({
+export const ChapterRow = memo(function ChapterRow({
 	chapter: c,
 	selecting,
 	selected,
@@ -58,6 +60,7 @@ export function ChapterRow({
 	onMarkUnread,
 	onMarkPreviousRead,
 	onMarkPreviousUnread,
+	isLast = false,
 	onRemoveDownload,
 	markPending
 }: ChapterRowProps) {
@@ -78,11 +81,11 @@ export function ChapterRow({
 			className={cls}
 			role="button"
 			tabIndex={0}
-			onClick={onActivate}
+			onClick={() => onActivate(c)}
 			onKeyDown={(e) => {
 				if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
 					e.preventDefault();
-					onActivate();
+					onActivate(c);
 				}
 			}}
 		>
@@ -143,7 +146,7 @@ export function ChapterRow({
 								label={t('chapterRow.downloadChapter')}
 								onClick={(e) => {
 									e.stopPropagation();
-									onDownload();
+									onDownload(c);
 								}}
 							>
 								<Download size={16} />
@@ -169,12 +172,12 @@ export function ChapterRow({
 						disabled={bookmarkPending}
 						onClick={(e) => {
 							e.stopPropagation();
-							onToggleBookmark();
+							onToggleBookmark(c);
 						}}
 					>
 						<Bookmark size={16} fill={c.isBookmarked ? 'currentColor' : 'none'} />
 					</IconButton>
-					{(onMarkRead || onMarkUnread || onMarkPreviousRead || (c.hasFinishedDownload && onRemoveDownload)) && (
+					{(onMarkRead || onMarkUnread || (!isLast && (onMarkPreviousRead || onMarkPreviousUnread)) || (c.hasFinishedDownload && onRemoveDownload)) && (
 						<MenuButton label={t('chapterRow.chapterActions')}>
 							{(close) => (
 								<>
@@ -186,7 +189,7 @@ export function ChapterRow({
 											disabled={markPending}
 											onClick={() => {
 												close();
-												onMarkRead();
+												onMarkRead(c);
 											}}
 										>
 											<span>{t('chapterRow.markRead')}</span>
@@ -201,7 +204,7 @@ export function ChapterRow({
 											disabled={markPending}
 											onClick={() => {
 												close();
-												onMarkUnread();
+												onMarkUnread(c);
 											}}
 										>
 											<span>{t('chapterRow.markUnread')}</span>
@@ -209,28 +212,28 @@ export function ChapterRow({
 										</button>
 									)}
 									{/* Aidoku MARK_PREVIOUS: the parent withholds these on the last visible row */}
-									{onMarkPreviousRead && (
+									{!isLast && onMarkPreviousRead && (
 										<button
 											type="button"
 											className="menu-row"
 											disabled={markPending}
 											onClick={() => {
 												close();
-												onMarkPreviousRead();
+												onMarkPreviousRead(c);
 											}}
 										>
 											<span>{t('chapterRow.markPreviousRead')}</span>
 											<ListChecks size={14} />
 										</button>
 									)}
-									{onMarkPreviousUnread && (
+									{!isLast && onMarkPreviousUnread && (
 										<button
 											type="button"
 											className="menu-row"
 											disabled={markPending}
 											onClick={() => {
 												close();
-												onMarkPreviousUnread();
+												onMarkPreviousUnread(c);
 											}}
 										>
 											<span>{t('chapterRow.markPreviousUnread')}</span>
@@ -241,7 +244,7 @@ export function ChapterRow({
 										available={c.hasFinishedDownload && !!onRemoveDownload}
 										onRemove={() => {
 											close();
-											onRemoveDownload?.();
+											onRemoveDownload?.(c);
 										}}
 									/>
 								</>
@@ -252,4 +255,4 @@ export function ChapterRow({
 			)}
 		</div>
 	);
-}
+});
