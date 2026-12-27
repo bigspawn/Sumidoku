@@ -90,3 +90,10 @@ export function resolveDownloadGroup(
 ): DownloadGroup {
 	return group === 'errors' && counts.errors === 0 ? 'all' : group;
 }
+
+export function downloadPortion(
+	rows: readonly Download[],
+	limit: number
+): { rows: Download[]; more: boolean } {
+	return { rows: rows.slice(0, limit), more: rows.length > limit };
+}

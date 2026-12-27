@@ -222,9 +222,9 @@ test('errors button is absent without errors and an errors group falls back to a
 	).replace(/\r\n/g, '\n');
 	assert.match(source, /groupDownloads\(items\)/);
 	assert.match(source, /downloadGroupButtons\(counts\)/);
-	assert.match(source, /resolveDownloadGroup\(group, counts\)/);
-	assert.match(source, /if \(group === 'errors' && counts\.errors === 0\)/);
-	assert.match(source, /setGroup\('all'\)/);
+	assert.match(source, /resolveDownloadGroup\(view\.group, counts\)/);
+	assert.match(source, /if \(view\.group === 'errors' && counts\.errors === 0\)/);
+	assert.match(source, /setView\(\{ group: 'all', limit: PORTION_STEP \}\)/);
 	assert.match(source, /aria-label=\{t\('downloads\.groupAria'\)\}/);
 });
 
