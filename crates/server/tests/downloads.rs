@@ -1,7 +1,9 @@
 mod common;
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use tower::ServiceExt;
 use common::{
 	TestApp, base_config, connect_db, connect_sse, fixture_dir, point_page_at_local, read_sse_data, read_sse_kind,
 	register_example_manga, request, request_full, serve_app, serve_bytes, source_by_key,
@@ -1208,4 +1210,159 @@ async fn delete_manga_expansion_beyond_sql_variable_limit() {
 	.await;
 	assert_eq!(status, StatusCode::OK);
 	assert_eq!(body["deleted"], 0);
+}
+
+async fn insert_manga(pool: &sqlx::SqlitePool, source_id: i64, key: &str, title: &str) -> i64 {
+	sqlx::query_scalar("INSERT INTO manga (source_id, key, title) VALUES (?, ?, ?) RETURNING id")
+		.bind(source_id)
+		.bind(key)
+		.bind(title)
+		.fetch_one(pool)
+		.await
+		.expect("manga")
+}
+
+async fn insert_chapter(pool: &sqlx::SqlitePool, manga_id: i64, key: &str, title: &str) -> i64 {
+	sqlx::query_scalar(
+		"INSERT INTO chapter (manga_id, key, title, page_count) VALUES (?, ?, ?, 1) RETURNING id",
+	)
+	.bind(manga_id)
+	.bind(key)
+	.bind(title)
+	.fetch_one(pool)
+	.await
+	.expect("chapter")
+}
+
+async fn insert_download(
+	pool: &sqlx::SqlitePool,
+	chapter_id: i64,
+	user_id: i64,
+	status: &str,
+	created_at: i64,
+) {
+	sqlx::query(
+		"INSERT INTO download (chapter_id, user_id, status, format, created_at, updated_at)
+		 VALUES (?, ?, ?, 'cbz', ?, ?)",
+	)
+	.bind(chapter_id)
+	.bind(user_id)
+	.bind(status)
+	.bind(created_at)
+	.bind(created_at)
+	.execute(pool)
+	.await
+	.expect("download row");
+}
+
+async fn raw_get(app: &Router, path: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+	let request = Request::builder()
+		.method("GET")
+		.uri(path)
+		.body(Body::empty())
+		.expect("request");
+	let response = app.clone().oneshot(request).await.expect("response");
+	let status = response.status();
+	let headers = response.headers().clone();
+	let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+		.await
+		.expect("body");
+	(status, headers, bytes.to_vec())
+}
+
+#[tokio::test]
+async fn download_list_filters_by_manga_for_the_current_user() {
+	let t = downloads_app(|_| {}).await;
+	let pool = connect_db(&t.db_path).await;
+	let source_id: i64 = sqlx::query_scalar("SELECT id FROM source WHERE key = 'local.local'")
+		.fetch_one(&pool)
+		.await
+		.expect("local source");
+	let other_user: i64 = sqlx::query_scalar(
+		"INSERT INTO user (username, password_hash) VALUES ('other', 'x') RETURNING id",
+	)
+	.fetch_one(&pool)
+	.await
+	.expect("other user");
+	let manga_a = insert_manga(&pool, source_id, "a", "Manga A").await;
+	let manga_b = insert_manga(&pool, source_id, "b", "Manga B").await;
+	let manga_empty = insert_manga(&pool, source_id, "empty", "Manga Empty").await;
+
+	let a_queued = insert_chapter(&pool, manga_a, "a1", "A Queued").await;
+	let a_finished = insert_chapter(&pool, manga_a, "a2", "A Finished").await;
+	let a_other = insert_chapter(&pool, manga_a, "a3", "A Other User").await;
+	let b_queued = insert_chapter(&pool, manga_b, "b1", "B Queued").await;
+	let b_error = insert_chapter(&pool, manga_b, "b2", "B Error").await;
+	let b_other = insert_chapter(&pool, manga_b, "b3", "B Other User").await;
+	insert_download(&pool, a_queued, 1, "queued", 100).await;
+	insert_download(&pool, a_finished, 1, "finished", 50).await;
+	insert_download(&pool, b_queued, 1, "queued", 200).await;
+	insert_download(&pool, b_error, 1, "error", 10).await;
+	insert_download(&pool, a_other, other_user, "finished", 5).await;
+	insert_download(&pool, b_other, other_user, "queued", 1).await;
+
+	let (status, all) = request(&t.app, "GET", "/api/v1/downloads", None).await;
+	assert_eq!(status, StatusCode::OK);
+	let all_rows = all.as_array().expect("downloads array");
+	let all_ids: Vec<i64> = all_rows
+		.iter()
+		.map(|row| row["chapterId"].as_i64().expect("chapter id"))
+		.collect();
+	assert_eq!(all_ids, vec![a_queued, b_queued, b_error, a_finished]);
+	assert!(!all_ids.contains(&a_other) && !all_ids.contains(&b_other));
+
+	let (status, only_a) = request(
+		&t.app,
+		"GET",
+		&format!("/api/v1/downloads?mangaId={manga_a}"),
+		None,
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK);
+	let expected_a: Vec<Value> = all_rows
+		.iter()
+		.filter(|row| row["mangaId"] == json!(manga_a))
+		.cloned()
+		.collect();
+	assert_eq!(only_a, json!(expected_a), "manga A keeps only A's rows, same order and fields");
+	assert_eq!(
+		only_a.as_array().expect("only A").iter().map(|row| row["chapterId"].as_i64()).collect::<Vec<_>>(),
+		vec![Some(a_queued), Some(a_finished)]
+	);
+
+	let (status, only_b) = request(
+		&t.app,
+		"GET",
+		&format!("/api/v1/downloads?mangaId={manga_b}"),
+		None,
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK);
+	let expected_b: Vec<Value> = all_rows
+		.iter()
+		.filter(|row| row["mangaId"] == json!(manga_b))
+		.cloned()
+		.collect();
+	assert_eq!(only_b, json!(expected_b));
+
+	let (status, empty) = request(
+		&t.app,
+		"GET",
+		&format!("/api/v1/downloads?mangaId={manga_empty}"),
+		None,
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!(empty, json!([]));
+}
+
+#[tokio::test]
+async fn download_list_rejects_non_numeric_manga_id_like_other_typed_queries() {
+	let t = downloads_app(|_| {}).await;
+	let (status, headers, body) = raw_get(&t.app, "/api/v1/downloads?mangaId=not-a-number").await;
+	assert_eq!(status, StatusCode::BAD_REQUEST);
+	let (typed_status, typed_headers, _) = raw_get(&t.app, "/api/v1/tasks?sourceId=not-a-number").await;
+	assert_eq!(status, typed_status);
+	assert_eq!(headers.get("content-type"), typed_headers.get("content-type"));
+	assert!(!body.is_empty());
 }

@@ -49,6 +49,12 @@ no alias is derived from migration text.
 - REST API under `/api/v1` (`api/mod.rs`, `api/library.rs`, `api/reader.rs`,
   `api/page.rs`, `api/download.rs`, `api/update.rs`, `api/repo.rs`,
   `api/backup.rs`).
+  One gzip `CompressionLayer` wraps the router and the web UI fallback inside
+  the trace layer, with a predicate that compresses only a `Content-Type`
+  allowlist (JSON, HTML, CSS, JavaScript, SVG, web manifest) above 1024 bytes;
+  an allowlist keeps chapter files, backups, images and the NDJSON/SSE streams
+  uncompressed so they keep `Content-Length` and stream line by line instead of
+  being held back.
   `GET /api/v1/sources/{id}/home` (`api/mod.rs:get_home`) returns the Aidoku
   `HomeLayout` as-is — an ordered `components` array; the array index is the
   stable key a `send_partial_result` stream patches against. A source
@@ -133,8 +139,9 @@ no alias is derived from migration text.
   15 seconds. The browser keeps one SSE connection open across route changes;
   `AppLayout` starts it only when the auth state allows and stops it on logout,
   password change and unauthorized responses. The manga detail page also seeds
-  active downloads with `GET /downloads` and merges pending events into that
-  response; only a live snapshot replaces the seed. Browser API requests use the
+  active downloads with `GET /downloads` (optionally filtered with `mangaId`)
+  and merges pending events into that response; only a live snapshot replaces
+  the seed. Browser API requests use the
   login cookie, CLI clients may use bearer authentication, and URL access
   tokens are not accepted. The former download and update WebSocket endpoints
   are removed.
