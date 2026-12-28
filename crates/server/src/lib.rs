@@ -111,8 +111,8 @@ pub async fn build_app_with_state(
 	let state = state::AppState::new(pool, config, defaults_tx, cookie_tx);
 	std::fs::create_dir_all(state.config.page_blobs_dir())?;
 	std::fs::create_dir_all(state.config.config_dir.join("opds-cbz"))?;
-	// Held across assembly and handed to the background reconciliation task, so downloads, cache sweeps and
-	// readers spawned during assembly cannot observe half-reconciled accounting.
+	// Handed to the background reconciliation, whose file cleanup would delete staging
+	// directories of downloads and readers spawned during assembly.
 	let reconcile_lease = state.chapter_cache_gate.clone().write_owned().await;
 	{
 		let cache_state = state.clone();

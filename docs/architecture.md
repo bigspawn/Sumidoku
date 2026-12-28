@@ -1347,13 +1347,14 @@ no alias is derived from migration text.
   SQLite write per chapter per minute, and the five-minute grace absorbs the
   lag. Cache stats `enabled` means the budget is positive.
   Startup reconciliation runs in the background while the server starts: it
-  holds the global `chapter_cache_gate` write lease until it finishes, removes
-  orphan cache files, and recomputes per-chapter accounting in one batched
-  pass with savepoint fallbacks for failed batches, logging start, progress,
-  finish, cancellation and failure. A 60-second sweep evicts
+  removes orphan cache files under the global `chapter_cache_gate` write lease,
+  then recomputes per-chapter accounting in batches, each under the global read
+  lease and the read and accounting leases of its own chapters, so reads and
+  downloads continue. Failed batches fall back to savepoints; start, progress,
+  finish, cancellation and failure are logged. A 60-second sweep evicts
   least-recently-used chapters above the soft limit, allowing a five-minute
-  grace period; it skips while reconciliation or another clear holds the
-  gate. Page reads and whole-download packaging hold a global read lease and
+  grace period; it skips when the file cleanup or a clear holds the gate, and
+  skips chapters of the batch being counted. Page reads and whole-download packaging hold a global read lease and
   per-chapter read lease; refresh takes that chapter's write lease, and manual
   clear takes the global write lease before removing page rows and derived
   assets. Reconciliation is exposed as `ReconcileStatus` (`generation`

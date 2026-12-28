@@ -771,7 +771,7 @@ impl ReconcileGuard {
 		self.generation
 	}
 
-	/// Attaches the global cache write lease held until the guard drops.
+	/// Attaches the global cache write lease; the pass holds it only while it removes stale files.
 	pub fn hold_lease(&mut self, lease: tokio::sync::OwnedRwLockWriteGuard<()>) {
 		self.lease = Some(lease);
 	}
@@ -864,6 +864,46 @@ where
 	F: FnMut(u64, u64) + Send,
 	C: Fn() -> bool + Send + Sync + 'static,
 {
+	run_pass(pool, blobs, opds, &mut on_progress, std::sync::Arc::new(is_cancelled), None).await
+}
+
+/// A pass over a serving instance: exclusive only during the stale file cleanup, then each batch
+/// takes the leases of its own chapters.
+struct LivePass {
+	state: std::sync::Arc<crate::state::AppState>,
+	cleanup_lease: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
+}
+
+struct BatchLeases<'a> {
+	_accounting: Vec<tokio::sync::OwnedMutexGuard<()>>,
+	_chapters: Vec<tokio::sync::OwnedRwLockReadGuard<()>>,
+	_gate: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
+impl LivePass {
+	/// Same order as every other cache user: gate, chapter, accounting.
+	async fn lease_batch(&self, ids: &[i64]) -> BatchLeases<'_> {
+		let gate = self.state.chapter_cache_gate.read().await;
+		let mut chapters = Vec::with_capacity(ids.len());
+		for id in ids {
+			chapters.push(self.state.chapter_cache_lock(*id).await.read_owned().await);
+		}
+		let mut accounting = Vec::with_capacity(ids.len());
+		for id in ids {
+			accounting.push(self.state.chapter_accounting_lock(*id).await.lock_owned().await);
+		}
+		BatchLeases { _accounting: accounting, _chapters: chapters, _gate: gate }
+	}
+}
+
+async fn run_pass(
+	pool: &SqlitePool,
+	blobs: &Path,
+	opds: &Path,
+	on_progress: &mut (dyn FnMut(u64, u64) + Send),
+	is_cancelled: std::sync::Arc<CancelCheck>,
+	live: Option<LivePass>,
+) -> ApiResult<ReconcileOutcome> {
 	let started = std::time::Instant::now();
 	let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM chapter ORDER BY id")
 		.fetch_all(pool)
@@ -871,15 +911,14 @@ where
 	let total = ids.len();
 	tracing::info!(chapters = total, "chapter cache reconciliation started");
 	on_progress(0, total as u64);
-	let is_cancelled: std::sync::Arc<CancelCheck> = std::sync::Arc::new(is_cancelled);
 	let result = reconcile_known_chapters(
 		pool,
 		blobs,
 		opds,
 		ids,
-		started,
-		&mut on_progress,
+		on_progress,
 		&is_cancelled,
+		live,
 	)
 	.await;
 	let elapsed_ms = millis_since(started);
@@ -914,10 +953,11 @@ async fn reconcile_known_chapters(
 	blobs: &Path,
 	opds: &Path,
 	ids: Vec<i64>,
-	started: std::time::Instant,
 	on_progress: &mut (dyn FnMut(u64, u64) + Send),
 	is_cancelled: &std::sync::Arc<CancelCheck>,
+	mut live: Option<LivePass>,
 ) -> ApiResult<ReconcileOutcome> {
+	let started = std::time::Instant::now();
 	// Rows per write transaction: bounds lock hold while amortizing commit overhead.
 	const BATCH_SIZE: usize = 250;
 	// Chapters between info logs and progress snapshots; matches the SSE throttle.
@@ -961,54 +1001,13 @@ async fn reconcile_known_chapters(
 	if is_cancelled() {
 		return Ok(ReconcileOutcome::Cancelled { chapters: 0 });
 	}
-	let page_rows: Vec<(i64, i64)> = sqlx::query_as(
-		"SELECT chapter_id, coalesce(sum(length(CAST(content AS BLOB))), 0) FROM page GROUP BY chapter_id",
-	)
-	.fetch_all(pool)
-	.await?;
-	if is_cancelled() {
-		return Ok(ReconcileOutcome::Cancelled { chapters: 0 });
+	if let Some(live) = &mut live {
+		live.cleanup_lease = None;
 	}
-	let mut page_bytes: std::collections::HashMap<i64, i64> = page_rows.into_iter().collect();
-	let disk_ids = ids.clone();
-	let disk_blobs = blobs_path.clone();
-	let disk_opds = opds_path.clone();
-	let disk_cancelled = is_cancelled.clone();
-	let disk = tokio::task::spawn_blocking(move || {
-		reconcile_disk_breakdowns(&disk_blobs, &disk_opds, &disk_ids, disk_cancelled.as_ref())
-	})
-	.await
-	.map_err(|error| {
-		crate::error::ApiError::internal(format!("chapter cache reconciliation failed: {error}"))
-	})?
-	.map_err(|error| {
-		crate::error::ApiError::internal(format!("chapter cache reconciliation failed: {error}"))
-	})?;
-	if is_cancelled() {
-		return Ok(ReconcileOutcome::Cancelled { chapters: 0 });
-	}
-	let rows = ids
-		.into_iter()
-		.map(|chapter_id| {
-			let (original_bytes, blob_bytes, opds_bytes) =
-				disk.get(&chapter_id).copied().unwrap_or_default();
-			let breakdown = ChapterCacheBreakdown {
-				page_bytes: page_bytes.remove(&chapter_id).unwrap_or(0),
-				original_bytes,
-				blob_bytes,
-				opds_bytes,
-			};
-			ReconcileRow {
-				chapter_id,
-				bytes: breakdown.total(),
-				breakdown,
-			}
-		})
-		.collect::<Vec<_>>();
 	let mut failures = Vec::new();
 	let mut processed = 0usize;
 	let mut next_progress = PROGRESS_ROWS;
-	for batch in rows.chunks(BATCH_SIZE) {
+	for batch in ids.chunks(BATCH_SIZE) {
 		if is_cancelled() {
 			return if failures.is_empty() {
 				Ok(ReconcileOutcome::Cancelled {
@@ -1018,7 +1017,18 @@ async fn reconcile_known_chapters(
 				Err(reconcile_failures_error(&failures))
 			};
 		}
-		failures.extend(upsert_chunk_with_fallback(pool, batch).await);
+		{
+			let _leases = match &live {
+				Some(live) => Some(live.lease_batch(batch).await),
+				None => None,
+			};
+			let rows = measure_batch(pool, &blobs_path, &opds_path, batch, is_cancelled).await?;
+			// A cancelled scan is incomplete; the loop head reports the cancellation.
+			if is_cancelled() {
+				continue;
+			}
+			failures.extend(upsert_chunk_with_fallback(pool, &rows).await);
+		}
 		processed += batch.len();
 		on_progress(processed as u64, total as u64);
 		if processed >= next_progress || processed == total {
@@ -1051,6 +1061,48 @@ async fn reconcile_known_chapters(
 	Err(reconcile_failures_error(&failures))
 }
 
+/// Sizes of one batch; `ids` are sorted.
+async fn measure_batch(
+	pool: &SqlitePool,
+	blobs: &Path,
+	opds: &Path,
+	ids: &[i64],
+	is_cancelled: &std::sync::Arc<CancelCheck>,
+) -> ApiResult<Vec<ReconcileRow>> {
+	let (Some(first), Some(last)) = (ids.first(), ids.last()) else {
+		return Ok(Vec::new());
+	};
+	let page_rows: Vec<(i64, i64)> = sqlx::query_as(
+		"SELECT chapter_id, coalesce(sum(length(CAST(content AS BLOB))), 0) FROM page WHERE chapter_id BETWEEN ? AND ? GROUP BY chapter_id",
+	)
+	.bind(first)
+	.bind(last)
+	.fetch_all(pool)
+	.await?;
+	let page_bytes: std::collections::HashMap<i64, i64> = page_rows.into_iter().collect();
+	let (blobs, opds, disk_ids) = (blobs.to_path_buf(), opds.to_path_buf(), ids.to_vec());
+	let disk_cancelled = is_cancelled.clone();
+	let disk = tokio::task::spawn_blocking(move || {
+		reconcile_disk_breakdowns(&blobs, &opds, &disk_ids, disk_cancelled.as_ref())
+	})
+	.await
+	.map_err(|error| crate::error::ApiError::internal(format!("chapter cache reconciliation failed: {error}")))?
+	.map_err(|error| crate::error::ApiError::internal(format!("chapter cache reconciliation failed: {error}")))?;
+	Ok(ids
+		.iter()
+		.map(|id| {
+			let (original_bytes, blob_bytes, opds_bytes) = disk.get(id).copied().unwrap_or_default();
+			let breakdown = ChapterCacheBreakdown {
+				page_bytes: page_bytes.get(id).copied().unwrap_or(0),
+				original_bytes,
+				blob_bytes,
+				opds_bytes,
+			};
+			ReconcileRow { chapter_id: *id, bytes: breakdown.total(), breakdown }
+		})
+		.collect())
+}
+
 fn reconcile_failures_error(failures: &[(i64, String)]) -> crate::error::ApiError {
 	let sample = failures
 		.iter()
@@ -1070,20 +1122,13 @@ pub async fn run_reconcile(state: std::sync::Arc<crate::state::AppState>, mut gu
 	let generation = guard.generation();
 	let blobs = state.config.page_blobs_dir();
 	let opds = state.config.opds_cbz_dir();
-	let outcome = reconcile_all_controlled(
-		&state.pool,
-		&blobs,
-		&opds,
-		{
-			let job = job.clone();
-			move |processed, total| job.progress(generation, processed, total)
-		},
-		{
-			let job = job.clone();
-			move || job.cancelled(generation)
-		},
-	)
-	.await;
+	let live = LivePass { state: state.clone(), cleanup_lease: guard.lease.take() };
+	let mut on_progress = {
+		let job = job.clone();
+		move |processed, total| job.progress(generation, processed, total)
+	};
+	let is_cancelled = std::sync::Arc::new(move || job.cancelled(generation));
+	let outcome = run_pass(&state.pool, &blobs, &opds, &mut on_progress, is_cancelled, Some(live)).await;
 	match outcome {
 		Ok(ReconcileOutcome::Completed { chapters }) => guard.finish_completed(chapters),
 		Ok(ReconcileOutcome::Cancelled { chapters }) => guard.finish_cancelled(chapters),
@@ -3794,6 +3839,38 @@ mod tests {
 		assert_eq!(completed.status, ReconcileState::Completed);
 		assert_eq!((completed.total, completed.processed), (1, 1));
 		assert_eq!(completed.result, Some(ReconcileResult { chapters: 1 }));
+	}
+
+	#[tokio::test]
+	async fn reconcile_counts_a_chapter_under_its_own_lock_and_keeps_the_cache_readable() {
+		let tmp = tempfile::tempdir().expect("tempdir");
+		let state = app_state(&tmp).await;
+		let chapter = chapter_without_cache(&state, "busy").await;
+		let dir = state.config.page_blobs_dir().join(chapter.to_string());
+		std::fs::create_dir_all(&dir).expect("chapter dir");
+		std::fs::write(dir.join("0.png"), b"old").expect("old blob");
+		let accounting = state.chapter_accounting_lock(chapter).await.lock_owned().await;
+
+		trigger_reconcile(&state).await.expect("trigger");
+		tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+		assert_eq!(
+			state.reconcile.status().status,
+			ReconcileState::Running,
+			"the pass must wait for a chapter that is being written"
+		);
+		let read = tokio::time::timeout(
+			std::time::Duration::from_secs(2),
+			state.chapter_cache_gate.read(),
+		)
+		.await
+		.expect("a running pass must not block readers");
+		drop(read);
+		std::fs::write(dir.join("0.png"), b"new size").expect("new blob");
+		drop(accounting);
+
+		let status = wait_reconcile_terminal(&state.reconcile).await;
+		assert_eq!(status.status, ReconcileState::Completed);
+		assert_eq!(cache_row(&state.pool, chapter).await.0, b"new size".len() as i64);
 	}
 
 	#[tokio::test]
