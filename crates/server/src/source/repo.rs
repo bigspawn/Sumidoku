@@ -4,6 +4,7 @@
 //! downloadURL/iconURL resolve per RFC3986 against the index URL; lang/nsfw/file/icon
 //! are legacy deprecated fields (file→sources/<file>, icon→icons/<icon>), accepted for compatibility when parsing
 
+use crate::db::WriteQuery;
 use crate::error::{ApiError, ApiResult};
 use crate::model::{SourceRow, unix_now};
 use crate::source::routed::RoutedClients;
@@ -196,7 +197,7 @@ pub async fn add_repo(state: &Arc<AppState>, url: Url) -> ApiResult<SourceRepoRo
 	.bind(&raw)
 	.bind(now)
 	.bind(now)
-	.execute(&state.pool)
+	.execute_write(&state.pool)
 	.await?;
 	let id = result.last_insert_rowid();
 	tracing::info!(repo = id, entries = parsed.entries.len(), "source repository added");
@@ -207,7 +208,7 @@ pub async fn delete_repo(state: &Arc<AppState>, id: i64) -> ApiResult<()> {
 	repo_row(&state.pool, id).await?;
 	sqlx::query("DELETE FROM source_repo WHERE id = ?")
 		.bind(id)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	Ok(())
 }
@@ -225,7 +226,7 @@ pub async fn refresh_repo(state: &Arc<AppState>, id: i64) -> ApiResult<SourceRep
 			.bind(&raw)
 			.bind(unix_now())
 			.bind(id)
-			.execute(&state.pool)
+			.execute_write(&state.pool)
 			.await?;
 			let row = repo_row(&state.pool, id).await?;
 			tracing::info!(repo = id, entries = parsed.entries.len(), "source repository refreshed");
@@ -236,7 +237,7 @@ pub async fn refresh_repo(state: &Arc<AppState>, id: i64) -> ApiResult<SourceRep
 			sqlx::query("UPDATE source_repo SET fetch_error = ? WHERE id = ?")
 				.bind(INDEX_FETCH_MSG)
 				.bind(id)
-				.execute(&state.pool)
+				.execute_write(&state.pool)
 				.await?;
 			Err(ApiError::bad_gateway(INDEX_FETCH_MSG))
 		}
@@ -434,7 +435,7 @@ pub async fn install_from_repo(state: &Arc<AppState>, repo_id: i64, key: &str) -
 	sqlx::query("UPDATE source SET repo_id = ? WHERE key = ?")
 		.bind(repo_id)
 		.bind(key)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	let source: SourceRow = sqlx::query_as(
 		"SELECT id, key, name, kind, version, languages, content_rating, base_url, breaking_change_version, config, icon_path,

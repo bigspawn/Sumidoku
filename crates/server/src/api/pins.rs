@@ -1,3 +1,4 @@
+use crate::db::WriteQuery;
 use crate::api::repo::source_json;
 use crate::error::{ApiError, ApiResult};
 use crate::source::repo;
@@ -77,7 +78,7 @@ pub async fn patch_source(
 		sqlx::query("UPDATE source SET enabled = ? WHERE id = ?")
 			.bind(enabled)
 			.bind(id)
-			.execute(&state.pool)
+			.execute_write(&state.pool)
 			.await?;
 		row.enabled = enabled;
 		if !enabled {

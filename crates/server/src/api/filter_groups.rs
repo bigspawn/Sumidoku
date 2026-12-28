@@ -2,6 +2,7 @@
 //! query's WHERE clause. Rule rows are validated on write (create/replace), so the
 //! evaluator only ever sees well-formed rows.
 
+use crate::db::WriteQuery;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::Extension;
@@ -498,7 +499,7 @@ pub async fn delete_group(
 	sqlx::query("DELETE FROM filter_group WHERE id = ? AND user_id = ?")
 		.bind(id)
 		.bind(user.id)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	Ok(StatusCode::NO_CONTENT)
 }

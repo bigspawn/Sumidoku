@@ -29,6 +29,38 @@ mod tests {
 		}
 	}
 
+	/// `execute` is only used for writes, and a row-returning statement starts with its verb.
+	#[test]
+	fn every_write_goes_through_the_write_gate() {
+		let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+		let mut files = Vec::new();
+		collect_sources(&src, &mut files);
+		let mut offenders = Vec::new();
+		for file in files {
+			let relative = file.strip_prefix(&src).expect("under src").to_string_lossy().replace('\\', "/");
+			if relative == "db.rs" || relative == "store/journal_contract.rs" {
+				continue;
+			}
+			let text = fs::read_to_string(&file).expect("read source").replace("\r\n", "\n");
+			let production = text.split("#[cfg(test)]\nmod tests").next().expect("split yields one part");
+			for statement in production.split("sqlx::query").skip(1) {
+				let on_pool = |method: &str| {
+					statement.split(method).skip(1).any(|rest| {
+						rest.split(')').next().is_some_and(|argument| argument == "pool" || argument.ends_with("&pool") || argument.ends_with(".pool"))
+					})
+				};
+				let writes = VERBS.iter().any(|verb| {
+					statement.split('"').any(|text| text.trim_start().starts_with(&format!("{verb} ")))
+				});
+				let fetches = [".fetch_one(", ".fetch_optional(", ".fetch_all(", ".fetch("].into_iter().any(on_pool);
+				if on_pool(".execute(") || (writes && fetches) {
+					offenders.push(format!("{relative}: {}", statement.lines().take(2).collect::<String>()));
+				}
+			}
+		}
+		assert!(offenders.is_empty(), "use execute_write/fetch_*_write or begin_write: {offenders:#?}");
+	}
+
 	#[test]
 	fn only_the_owning_store_writes_its_tables() {
 		let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

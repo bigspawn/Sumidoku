@@ -5,6 +5,7 @@
 //! success, call the source's `handle_web_login` export, persist cookies into `source_cookie`, then restart the instance).
 //! All persistence goes through synchronous SQL: the sink channel is an async batch writer, and the restart right after would read stale values from the DB.
 
+use crate::db::WriteQuery;
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, load_defaults};
 use aidoku_wasm::DefaultValue;
@@ -12,7 +13,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -154,6 +155,13 @@ fn validate_cookies(cookies: &HashMap<String, String>) -> ApiResult<()> {
 }
 
 pub(crate) async fn upsert_setting(pool: &SqlitePool, source_id: i64, key: &str, value: DefaultValue) -> ApiResult<()> {
+	let mut tx = crate::db::begin_write(pool).await?;
+	write_setting(&mut tx, source_id, key, value).await?;
+	tx.commit().await?;
+	Ok(())
+}
+
+async fn write_setting(conn: &mut SqliteConnection, source_id: i64, key: &str, value: DefaultValue) -> ApiResult<()> {
 	let encoded = serde_json::to_string(&value)?;
 	sqlx::query(
 		"INSERT INTO source_setting (source_id, key, value) VALUES (?, ?, ?)
@@ -162,7 +170,7 @@ pub(crate) async fn upsert_setting(pool: &SqlitePool, source_id: i64, key: &str,
 	.bind(source_id)
 	.bind(key)
 	.bind(encoded)
-	.execute(pool)
+	.execute(conn)
 	.await?;
 	Ok(())
 }
@@ -208,11 +216,13 @@ pub(crate) async fn run_web_login_pipeline(
 	names.sort();
 	let keys: Vec<String> = names.iter().map(|n| n.to_string()).collect();
 	let values: Vec<String> = names.iter().map(|n| cookies[*n].clone()).collect();
-	upsert_setting(&state.pool, id, &format!("{key}.keys"), DefaultValue::StringArray(keys)).await?;
-	upsert_setting(&state.pool, id, &format!("{key}.values"), DefaultValue::StringArray(values)).await?;
+	let mut tx = crate::db::begin_write(&state.pool).await?;
+	write_setting(&mut tx, id, &format!("{key}.keys"), DefaultValue::StringArray(keys)).await?;
+	write_setting(&mut tx, id, &format!("{key}.values"), DefaultValue::StringArray(values)).await?;
 	for (ls_key, ls_value) in local_storage {
-		upsert_setting(&state.pool, id, &format!("{key}.ls.{ls_key}"), DefaultValue::String(ls_value.clone())).await?;
+		write_setting(&mut tx, id, &format!("{key}.ls.{ls_key}"), DefaultValue::String(ls_value.clone())).await?;
 	}
+	tx.commit().await?;
 
 	// When the source does not export handle_web_login, skip validation and store directly (same as Aidoku)
 	if handle.features().web_login
@@ -221,20 +231,21 @@ pub(crate) async fn run_web_login_pipeline(
 		return Err(ApiError::bad_gateway("web login failed"));
 	}
 
+	let mut tx = crate::db::begin_write(&state.pool).await?;
 	if cookies.is_empty() {
 		// Empty cookies mean logout semantics: the marker and that host's cookies are cleared together
 		sqlx::query("DELETE FROM source_setting WHERE source_id = ? AND key = ?")
 			.bind(id)
 			.bind(key)
-			.execute(&state.pool)
+			.execute(&mut **tx)
 			.await?;
 		sqlx::query("DELETE FROM source_cookie WHERE source_id = ? AND domain = ?")
 			.bind(id)
 			.bind(host)
-			.execute(&state.pool)
+			.execute(&mut **tx)
 			.await?;
 	} else {
-		upsert_setting(&state.pool, id, key, DefaultValue::String("logged_in".into())).await?;
+		write_setting(&mut tx, id, key, DefaultValue::String("logged_in".into())).await?;
 		for (name, value) in cookies {
 			sqlx::query(
 				"INSERT INTO source_cookie (source_id, domain, name, value) VALUES (?, ?, ?, ?)
@@ -244,10 +255,11 @@ pub(crate) async fn run_web_login_pipeline(
 			.bind(host)
 			.bind(name)
 			.bind(value)
-			.execute(&state.pool)
+			.execute(&mut **tx)
 			.await?;
 		}
 	}
+	tx.commit().await?;
 	super::restart_if_loaded(state, id).await?;
 	Ok(())
 }
@@ -267,7 +279,7 @@ pub async fn logout(
 		.bind(id)
 		.bind(&body.key)
 		.bind(&body.key)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 
 	// The setting lookup is best-effort: logout must work even when the instance cannot start (e.g. the source is disabled); the setting state was already cleared above
@@ -294,13 +306,13 @@ pub async fn logout(
 				sqlx::query("DELETE FROM source_cookie WHERE source_id = ? AND domain = ?")
 					.bind(id)
 					.bind(&host)
-					.execute(&state.pool)
+					.execute_write(&state.pool)
 					.await?;
 			}
 			None => {
 				sqlx::query("DELETE FROM source_cookie WHERE source_id = ?")
 					.bind(id)
-					.execute(&state.pool)
+					.execute_write(&state.pool)
 					.await?;
 			}
 		}

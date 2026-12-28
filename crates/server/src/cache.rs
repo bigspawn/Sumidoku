@@ -1,5 +1,6 @@
 //! Persistent accounting and clearing for derived chapter page caches.
 
+use crate::db::WriteQuery;
 use crate::error::ApiResult;
 use crate::model::unix_now;
 use serde::Serialize;
@@ -201,7 +202,7 @@ pub async fn settings(pool: &SqlitePool) -> ApiResult<(bool, i64)> {
 
 pub async fn touch(pool: &SqlitePool, chapter_id: i64) -> ApiResult<()> {
 	let _ = sqlx::query("INSERT INTO chapter_cache_state(chapter_id, bytes, accessed_at) VALUES (?, 0, ?) ON CONFLICT(chapter_id) DO UPDATE SET accessed_at=excluded.accessed_at")
-		.bind(chapter_id).bind(unix_now()).execute(pool).await?;
+		.bind(chapter_id).bind(unix_now()).execute_write(pool).await?;
 	Ok(())
 }
 
@@ -379,7 +380,7 @@ pub async fn write_page_original(
 
 async fn update_byte_delta(state: &crate::state::AppState, chapter_id: i64, delta: i64) -> ApiResult<()> {
 	sqlx::query("UPDATE chapter_cache_state SET bytes=max(0,bytes+?), original_bytes=max(0,original_bytes+?), accessed_at=? WHERE chapter_id=?")
-		.bind(delta).bind(delta).bind(unix_now()).bind(chapter_id).execute(&state.pool).await?;
+		.bind(delta).bind(delta).bind(unix_now()).bind(chapter_id).execute_write(&state.pool).await?;
 	Ok(())
 }
 
@@ -419,7 +420,7 @@ pub async fn reconcile_chapter(
 	};
 	let bytes = breakdown.total();
 	let _ = sqlx::query("INSERT INTO chapter_cache_state(chapter_id, bytes, page_bytes, original_bytes, blob_bytes, opds_bytes, accessed_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(chapter_id) DO UPDATE SET bytes=excluded.bytes, page_bytes=excluded.page_bytes, original_bytes=excluded.original_bytes, blob_bytes=excluded.blob_bytes, opds_bytes=excluded.opds_bytes")
-		.bind(id).bind(bytes).bind(breakdown.page_bytes).bind(breakdown.original_bytes).bind(breakdown.blob_bytes).bind(breakdown.opds_bytes).bind(unix_now()).execute(pool).await?;
+		.bind(id).bind(bytes).bind(breakdown.page_bytes).bind(breakdown.original_bytes).bind(breakdown.blob_bytes).bind(breakdown.opds_bytes).bind(unix_now()).execute_write(pool).await?;
 	Ok(())
 }
 
@@ -1663,7 +1664,7 @@ async fn clear_inner(
 			let _ = sqlx::query("UPDATE chapter_cache_state SET last_error=? WHERE chapter_id=?")
 				.bind(error)
 				.bind(id)
-				.execute(pool)
+				.execute_write(pool)
 				.await;
 		}
 		return Err(crate::error::ApiError::internal(format!(
@@ -1806,7 +1807,7 @@ async fn enforce_limit_with_budget(
 			let _ = sqlx::query("UPDATE chapter_cache_state SET last_error=? WHERE chapter_id=?")
 				.bind(failure)
 				.bind(id)
-				.execute(&state.pool)
+				.execute_write(&state.pool)
 				.await?;
 		}
 		projected = sqlx::query_scalar("SELECT coalesce(sum(bytes),0) FROM chapter_cache_state")

@@ -1,6 +1,7 @@
 //! SQLite rows for the tracker tables (migration 0027). All timestamps are
 //! unix seconds.
 
+use crate::db::{WriteQuery, WriteQueryAs};
 use super::Provider;
 use super::core::TrackLedgerItem;
 use sqlx::{Sqlite, SqlitePool, Transaction};
@@ -66,7 +67,7 @@ pub async fn upsert_token(
 	.bind(&token.username)
 	.bind(now)
 	.bind(now)
-	.execute(pool)
+	.execute_write(pool)
 	.await?;
 	Ok(())
 }
@@ -113,7 +114,7 @@ pub async fn set_username_if_token_matches(
 	.bind(provider.as_str())
 	.bind(user_id)
 	.bind(access_token)
-	.execute(pool)
+	.execute_write(pool)
 	.await?;
 	Ok(())
 }
@@ -122,7 +123,7 @@ pub async fn delete_token(pool: &SqlitePool, provider: Provider, user_id: i64) -
 	sqlx::query("DELETE FROM tracker_oauth_token WHERE provider = ? AND user_id = ?")
 		.bind(provider.as_str())
 		.bind(user_id)
-		.execute(pool)
+		.execute_write(pool)
 		.await?;
 	Ok(())
 }
@@ -139,7 +140,7 @@ pub async fn delete_token_if_matches(
 		.bind(provider.as_str())
 		.bind(user_id)
 		.bind(access_token)
-		.execute(pool)
+		.execute_write(pool)
 		.await?;
 	Ok(result.rows_affected() > 0)
 }
@@ -157,7 +158,7 @@ pub async fn insert_pending(
 		.bind(user_id)
 		.bind(verifier)
 		.bind(now())
-		.execute(pool)
+		.execute_write(pool)
 		.await?;
 	Ok(())
 }
@@ -185,7 +186,7 @@ pub async fn delete_pending(pool: &SqlitePool, provider: Provider, nonce: &str) 
 	sqlx::query("DELETE FROM tracker_oauth_pending WHERE provider = ? AND nonce = ?")
 		.bind(provider.as_str())
 		.bind(nonce)
-		.execute(pool)
+		.execute_write(pool)
 		.await?;
 	Ok(())
 }
@@ -203,7 +204,7 @@ pub async fn consume_pending(
 	.bind(provider.as_str())
 	.bind(nonce)
 	.bind(now() - PENDING_TTL_SECS)
-	.fetch_optional(pool)
+	.fetch_optional_write(pool)
 	.await
 }
 
@@ -211,7 +212,7 @@ pub async fn delete_pending_for_user(pool: &SqlitePool, provider: Provider, user
 	sqlx::query("DELETE FROM tracker_oauth_pending WHERE provider = ? AND user_id = ?")
 		.bind(provider.as_str())
 		.bind(user_id)
-		.execute(pool)
+		.execute_write(pool)
 		.await?;
 	Ok(())
 }
@@ -239,7 +240,7 @@ pub async fn update_token_if_matches(
 	.bind(provider.as_str())
 	.bind(user_id)
 	.bind(expected_access_token)
-	.execute(pool)
+	.execute_write(pool)
 	.await?;
 	Ok(result.rows_affected() > 0)
 }
@@ -263,7 +264,7 @@ pub async fn upsert_link(pool: &SqlitePool, link: &NewTrackerLink<'_>) -> Result
 	.bind(link.chapter_offset)
 	.bind(now)
 	.bind(now)
-	.execute(pool)
+	.execute_write(pool)
 	.await?;
 	Ok(())
 }
@@ -422,7 +423,7 @@ pub async fn delete_link(pool: &SqlitePool, manga_id: i64, user_id: i64, provide
 		.bind(manga_id)
 		.bind(user_id)
 		.bind(provider.as_str())
-		.execute(pool)
+		.execute_write(pool)
 		.await?;
 	Ok(())
 }
@@ -452,7 +453,7 @@ pub async fn upsert_ledger(
 	.bind(url)
 	.bind(cover_url)
 	.bind(now())
-	.execute(pool)
+	.execute_write(pool)
 	.await?;
 	Ok(())
 }

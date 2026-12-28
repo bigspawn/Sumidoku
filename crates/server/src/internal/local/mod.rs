@@ -69,6 +69,7 @@ pub mod zip_cache;
 
 pub use zip_cache::ZipCache;
 
+use crate::db::WriteQuery;
 use crate::error::{ApiError, ApiResult};
 use crate::model::SourceRow;
 use crate::state::AppState;
@@ -1395,7 +1396,7 @@ pub async fn ensure_default_instance(state: &AppState) -> ApiResult<()> {
 	.bind(crate::model::SOURCE_KIND_LOCAL)
 	.bind(now)
 	.bind(now)
-	.execute(&state.pool)
+	.execute_write(&state.pool)
 	.await?;
 	Ok(())
 }

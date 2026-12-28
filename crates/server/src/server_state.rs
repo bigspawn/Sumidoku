@@ -1,6 +1,7 @@
 //! Instance state only the server writes. It lives apart from the `setting` table, so the settings
 //! API never shows it and backups never carry it.
 
+use crate::db::WriteQuery;
 use sqlx::{Executor, Sqlite, SqlitePool};
 
 use crate::error::ApiResult;
@@ -46,7 +47,7 @@ pub(crate) async fn opds_locator_key(pool: &SqlitePool) -> ApiResult<Vec<u8>> {
 	sqlx::query("INSERT OR IGNORE INTO server_state (key, value) VALUES (?, ?)")
 		.bind(OPDS_LOCATOR_KEY)
 		.bind(generated)
-		.execute(pool)
+		.execute_write(pool)
 		.await?;
 	let stored = get(pool, OPDS_LOCATOR_KEY).await?.ok_or_else(|| crate::error::ApiError::internal("OPDS locator key missing"))?;
 	decode_opds_locator_key(stored)
@@ -110,7 +111,7 @@ pub(crate) async fn set_time(pool: &SqlitePool, key: &str, at: i64) -> ApiResult
 	)
 	.bind(key)
 	.bind(at.to_string())
-	.execute(pool)
+	.execute_write(pool)
 	.await?;
 	Ok(())
 }

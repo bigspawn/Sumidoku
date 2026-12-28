@@ -1904,6 +1904,7 @@ pub async fn register_instance(
 		counter += 1;
 	}
 	let now = unix_now();
+	let mut tx = crate::db::begin_write(&state.pool).await?;
 	let result = sqlx::query(
 		"INSERT INTO source (key, name, kind, version, languages, content_rating, base_url,
 		 breaking_change_version, wasm_path, enabled, installed_at, updated_at)
@@ -1915,7 +1916,7 @@ pub async fn register_instance(
 	.bind(&base_url)
 	.bind(now)
 	.bind(now)
-	.execute(&state.pool)
+	.execute(&mut **tx)
 	.await?;
 	let source_id = result.last_insert_rowid();
 	if let Some(username) = username.filter(|u| !u.is_empty()) {
@@ -1925,10 +1926,11 @@ pub async fn register_instance(
 				.bind(source_id)
 				.bind(setting_key)
 				.bind(raw)
-				.execute(&state.pool)
+				.execute(&mut **tx)
 				.await?;
 		}
 	}
+	tx.commit().await?;
 	let row: Option<SourceRow> = sqlx::query_as(
 		"SELECT id, key, name, kind, version, languages, content_rating, base_url, breaking_change_version, config, icon_path,
 		 wasm_path, enabled, installed_at, updated_at, repo_id, features FROM source WHERE id = ?",

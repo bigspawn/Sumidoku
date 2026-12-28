@@ -1,3 +1,4 @@
+use crate::db::WriteQuery;
 use crate::error::{ApiError, ApiResult};
 use crate::model::{ChapterRow, MangaRow, PageRow, unix_now};
 use crate::source::page_dimensions::{DIMENSION_HEAD_BYTES, PageDimensionUpdate, measure_with_fallback, persist_downloaded as persist_page_dimensions};
@@ -366,7 +367,7 @@ impl DownloadManager {
 			else { Some(format!("download cache cleanup incomplete: {}", failures.join("; "))) };
 		if let Some(message) = message {
 			tracing::warn!(chapter_id, error = %message, "finished download cache cleanup failed");
-			let _ = sqlx::query("UPDATE chapter_cache_state SET last_error=? WHERE chapter_id=?").bind(message).bind(chapter_id).execute(&self.pool).await;
+			let _ = sqlx::query("UPDATE chapter_cache_state SET last_error=? WHERE chapter_id=?").bind(message).bind(chapter_id).execute_write(&self.pool).await;
 		}
 		self.emit("finished", chapter_id, done, total, user_id);
 		true
@@ -419,7 +420,7 @@ impl DownloadManager {
 					.bind(now)
 					.bind(chapter_id)
 					.bind(user_id)
-					.execute(&self.pool)
+					.execute_write(&self.pool)
 					.await;
 					if let Err(e) = result {
 						tracing::warn!(chapter_id, "download requeue failed: {e}");
@@ -437,7 +438,7 @@ impl DownloadManager {
 					.bind(format)
 					.bind(now)
 					.bind(now)
-					.execute(&self.pool)
+					.execute_write(&self.pool)
 					.await;
 					if let Err(e) = result {
 						tracing::warn!(chapter_id, "download enqueue failed: {e}");
@@ -462,7 +463,7 @@ impl DownloadManager {
 			"UPDATE download SET status = 'queued', updated_at = ? WHERE status = 'downloading'",
 		)
 		.bind(unix_now())
-		.execute(&self.pool)
+		.execute_write(&self.pool)
 		.await;
 		if let Err(e) = result {
 			tracing::warn!("download recover failed: {e}");
@@ -504,7 +505,7 @@ impl DownloadManager {
 				"UPDATE download SET status = 'queued', updated_at = ? WHERE status = 'paused'",
 			)
 			.bind(unix_now())
-			.execute(&self.pool)
+			.execute_write(&self.pool)
 			.await;
 			if let Err(e) = result {
 				tracing::warn!("download resume failed: {e}");
@@ -525,7 +526,7 @@ impl DownloadManager {
 				"UPDATE download SET status = 'paused', updated_at = ? WHERE status = 'queued'",
 			)
 			.bind(unix_now())
-			.execute(&self.pool)
+			.execute_write(&self.pool)
 			.await;
 			if let Err(e) = result {
 				tracing::warn!("download pause failed: {e}");
@@ -933,7 +934,7 @@ impl DownloadManager {
 			.bind(chapter_id)
 			.bind(user_id)
 			.bind(attempt_id)
-			.execute(&self.pool)
+			.execute_write(&self.pool)
 			.await;
 			match result {
 				Ok(done) if done.rows_affected() == 1 => {
@@ -961,7 +962,7 @@ impl DownloadManager {
 		.bind(chapter_id)
 		.bind(user_id)
 		.bind(attempt_id)
-		.execute(&self.pool)
+		.execute_write(&self.pool)
 		.await;
 		match result {
 			Ok(done) if done.rows_affected() == 1 => {
@@ -1004,7 +1005,7 @@ impl DownloadManager {
 		.bind(unix_now())
 		.bind(chapter_id)
 		.bind(user_id)
-		.execute(&self.pool)
+		.execute_write(&self.pool)
 		.await;
 		match marked {
 			Ok(done) if done.rows_affected() == 0 => return,

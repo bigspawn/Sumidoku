@@ -1,7 +1,10 @@
 use crate::error::Error;
-use sqlx::SqlitePool;
+use sqlx::query::{Query, QueryAs};
+use sqlx::{FromRow, Sqlite, SqlitePool};
 use sqlx::migrate::{MigrateError, Migrator};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::sqlite::{
+	SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteQueryResult, SqliteRow, SqliteSynchronous,
+};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
@@ -306,6 +309,43 @@ async fn begin_write_with_budget(pool: &SqlitePool, budget: Duration) -> Result<
 	Ok(WriteTx { tx, _permit: permit })
 }
 
+/// Single write statements queue at the same gate as `begin_write`: outside it they compete for SQLite's
+/// lock, whose busy handler polls without any order and can starve a statement until the timeout.
+pub trait WriteQuery {
+	fn execute_write(self, pool: &SqlitePool) -> impl Future<Output = Result<SqliteQueryResult, sqlx::Error>> + Send;
+}
+
+impl<'q> WriteQuery for Query<'q, Sqlite, SqliteArguments<'q>> {
+	async fn execute_write(self, pool: &SqlitePool) -> Result<SqliteQueryResult, sqlx::Error> {
+		let mut tx = begin_write(pool).await?;
+		let result = self.execute(&mut **tx).await?;
+		tx.commit().await?;
+		Ok(result)
+	}
+}
+
+/// `WriteQuery` for statements with `RETURNING`.
+pub trait WriteQueryAs<O> {
+	fn fetch_one_write(self, pool: &SqlitePool) -> impl Future<Output = Result<O, sqlx::Error>> + Send;
+	fn fetch_optional_write(self, pool: &SqlitePool) -> impl Future<Output = Result<Option<O>, sqlx::Error>> + Send;
+}
+
+impl<'q, O> WriteQueryAs<O> for QueryAs<'q, Sqlite, O, SqliteArguments<'q>>
+where
+	O: Send + Unpin + for<'r> FromRow<'r, SqliteRow>,
+{
+	async fn fetch_one_write(self, pool: &SqlitePool) -> Result<O, sqlx::Error> {
+		self.fetch_optional_write(pool).await?.ok_or(sqlx::Error::RowNotFound)
+	}
+
+	async fn fetch_optional_write(self, pool: &SqlitePool) -> Result<Option<O>, sqlx::Error> {
+		let mut tx = begin_write(pool).await?;
+		let row = self.fetch_optional(&mut **tx).await?;
+		tx.commit().await?;
+		Ok(row)
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::SqlitePool;
@@ -342,6 +382,34 @@ mod tests {
 			assert_eq!(foreign_keys, 1);
 		}
 		pool.close().await;
+	}
+
+	#[tokio::test]
+	async fn single_statements_wait_at_the_write_gate() {
+		use super::{WriteQuery, WriteQueryAs};
+		let tmp = tempfile::tempdir().expect("tmp");
+		let url = format!("sqlite://{}/single.db?mode=rwc", tmp.path().display());
+		let pool = super::create_pool(&url).await.expect("pool");
+		let gate = super::write_gate(&pool);
+		let permit = gate.acquire().await.expect("permit");
+		let mut insert = Box::pin(
+			sqlx::query("INSERT INTO server_state (key, value) VALUES ('gate.test', '1')").execute_write(&pool),
+		);
+		let waited = tokio::time::timeout(std::time::Duration::from_millis(200), &mut insert).await;
+		assert!(waited.is_err(), "the statement ran past the gate");
+		drop(permit);
+		assert_eq!(insert.await.expect("insert").rows_affected(), 1);
+		let row: Option<(String,)> =
+			sqlx::query_as("UPDATE server_state SET value = '2' WHERE key = 'gate.test' RETURNING value")
+				.fetch_optional_write(&pool)
+				.await
+				.expect("update");
+		assert_eq!(row, Some(("2".to_string(),)));
+		let stored: String = sqlx::query_scalar("SELECT value FROM server_state WHERE key = 'gate.test'")
+			.fetch_one(&pool)
+			.await
+			.expect("stored");
+		assert_eq!(stored, "2", "the change is committed");
 	}
 
 	#[tokio::test]

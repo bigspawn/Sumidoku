@@ -1,3 +1,4 @@
+use crate::db::{WriteQuery, WriteQueryAs};
 use crate::error::{ApiError, ApiResult, Error};
 use crate::state::AppState;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
@@ -197,14 +198,14 @@ pub async fn init(state: &AppState) -> Result<(), Error> {
 	if state.config.auth.username.is_some() {
 		sqlx::query("UPDATE user SET username = ? WHERE id = 1")
 			.bind(state.config.effective_username())
-			.execute(&state.pool)
+			.execute_write(&state.pool)
 			.await?;
 	}
 	if let Some(password) = state.config.effective_password() {
 		let hash = hash_password(password)?;
 		sqlx::query("UPDATE user SET password_hash = ? WHERE id = 1")
 			.bind(&hash)
-			.execute(&state.pool)
+			.execute_write(&state.pool)
 			.await?;
 		*state.auth.admin_password_hash.write().await = Some(hash);
 		return Ok(());
@@ -295,7 +296,7 @@ async fn session_user(state: &AppState, fingerprint: &str) -> ApiResult<Option<A
 		sqlx::query("UPDATE auth_token SET expires_at = ? WHERE token_hash = ?")
 			.bind(now + TOKEN_TTL_SECS)
 			.bind(fingerprint)
-			.execute(&state.pool)
+			.execute_write(&state.pool)
 			.await?;
 	}
 	Ok(Some(AuthUser { id, username }))
@@ -318,7 +319,7 @@ async fn api_key_user(state: &AppState, fingerprint: &str) -> ApiResult<Option<A
 	let hit: Option<(String,)> = sqlx::query_as("UPDATE api_key SET last_used_at = ? WHERE key_hash = ? RETURNING key_hash")
 		.bind(crate::model::unix_now())
 		.bind(fingerprint)
-		.fetch_optional(&state.pool)
+		.fetch_optional_write(&state.pool)
 		.await?;
 	if hit.is_none() {
 		return Ok(None);
@@ -413,12 +414,12 @@ pub async fn login(
 		.bind(user.id)
 		.bind(now)
 		.bind(expires_at)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	// Also sweep expired tokens along the way, so the table grows only with active sessions
 	sqlx::query("DELETE FROM auth_token WHERE expires_at <= ?")
 		.bind(now)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	let mut response = Json(json!({
 		"token": token,
@@ -435,7 +436,7 @@ pub async fn logout(State(state): State<Arc<AppState>>, req: Request) -> Respons
 	if let Some(token) = presented_token(&req) {
 		let _ = sqlx::query("DELETE FROM auth_token WHERE token_hash = ?")
 			.bind(sha256_hex(&token))
-			.execute(&state.pool)
+			.execute_write(&state.pool)
 			.await;
 	}
 	let mut response = StatusCode::NO_CONTENT.into_response();
@@ -478,11 +479,11 @@ pub async fn change_password(
 	sqlx::query("UPDATE user SET password_hash = ? WHERE id = ?")
 		.bind(&new_hash)
 		.bind(user.id)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	sqlx::query("DELETE FROM auth_token WHERE user_id = ?")
 		.bind(user.id)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	state.auth.set_admin_password_hash(new_hash).await;
 	let mut response = StatusCode::NO_CONTENT.into_response();

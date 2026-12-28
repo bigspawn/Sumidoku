@@ -1,3 +1,4 @@
+use crate::db::{WriteQuery, WriteQueryAs};
 use crate::error::{ApiError, ApiResult};
 use crate::model::unix_now;
 use crate::state::AppState;
@@ -185,7 +186,7 @@ impl TaskManager {
 		.bind(payload.to_string())
 		.bind(priority)
 		.bind(unix_now())
-		.fetch_one(&self.pool)
+		.fetch_one_write(&self.pool)
 		.await?;
 		let _ = self.signals.send(row.clone());
 		self.wake.notify_one();
@@ -252,7 +253,7 @@ impl TaskManager {
 		))
 		.bind(unix_now())
 		.bind(id)
-		.fetch_optional(&self.pool)
+		.fetch_optional_write(&self.pool)
 		.await?;
 		let Some(row) = updated else {
 			return Err(ApiError::conflict("task_finished", "task already finished"));
@@ -283,7 +284,7 @@ impl TaskManager {
 	/// (handlers must tolerate re-execution)
 	pub async fn recover(&self) -> Result<(), sqlx::Error> {
 		sqlx::query("UPDATE task SET status = 'pending', started_at = NULL WHERE status = 'running'")
-			.execute(&self.pool)
+			.execute_write(&self.pool)
 			.await?;
 		self.wake.notify_one();
 		Ok(())
@@ -369,7 +370,7 @@ impl TaskManager {
 					.bind(unix_now())
 					.bind(format!("no handler registered for task kind {}", task.kind))
 					.bind(&task.id)
-					.fetch_optional(&self.pool)
+					.fetch_optional_write(&self.pool)
 					.await?;
 					if let Some(row) = failed {
 						let _ = self.signals.send(row);
@@ -383,7 +384,7 @@ impl TaskManager {
 				))
 				.bind(unix_now())
 				.bind(&task.id)
-				.fetch_optional(&self.pool)
+				.fetch_optional_write(&self.pool)
 				.await?;
 				let Some(task) = started else {
 					continue;
@@ -437,7 +438,7 @@ impl TaskManager {
 			))
 			.bind(&task.id)
 			.bind(&task.payload)
-			.fetch_optional(&self.pool)
+			.fetch_optional_write(&self.pool)
 			.await
 			.unwrap_or_else(|e| {
 				tracing::warn!(task = %task.id, "task supersession check failed: {e}");
@@ -460,7 +461,7 @@ impl TaskManager {
 			.bind(result)
 			.bind(error)
 			.bind(&task.id)
-			.fetch_optional(&self.pool)
+			.fetch_optional_write(&self.pool)
 			.await
 			.unwrap_or_else(|e| {
 				tracing::warn!(task = %task.id, "task finish write failed: {e}");
@@ -503,7 +504,7 @@ impl TaskManager {
 			)",
 		)
 		.bind(FINISHED_KEEP)
-		.execute(&self.pool)
+		.execute_write(&self.pool)
 		.await?;
 		Ok(())
 	}

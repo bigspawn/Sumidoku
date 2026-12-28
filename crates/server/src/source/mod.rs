@@ -5,6 +5,7 @@ pub mod rekey;
 pub mod repo;
 pub mod routed;
 
+use crate::db::WriteQuery;
 use crate::error::{ApiError, ApiResult};
 use crate::model::{
 	ChapterRow, MangaRow, PageRow, chapter_from_row, json_to_default_value, manga_from_row, unix_now,
@@ -317,7 +318,7 @@ async fn register_source(
 		.bind(now)
 		.bind(&features)
 		.bind(id)
-		.execute(pool)
+		.execute_write(pool)
 		.await
 		.map_err(|e| format!("db: {e}"))?;
 		(id, if old_version == version { RegisterOutcome::Refreshed } else { RegisterOutcome::Updated })
@@ -340,7 +341,7 @@ async fn register_source(
 		.bind(now)
 		.bind(now)
 		.bind(&features)
-		.execute(pool)
+		.execute_write(pool)
 		.await
 		.map_err(|e| format!("db: {e}"))?;
 		(result.last_insert_rowid(), RegisterOutcome::Installed)
@@ -391,7 +392,7 @@ pub async fn backfill_source_metadata(pool: &sqlx::SqlitePool) {
 				.bind(features)
 				.bind(breaking)
 				.bind(id)
-				.execute(pool)
+				.execute_write(pool)
 				.await
 				{
 					tracing::warn!(source_id = id, "backfill source metadata update failed: {e}");
@@ -487,6 +488,7 @@ async fn seed_defaults(
 	source_id: i64,
 	seeds: Vec<(String, DefaultValue)>,
 ) -> Result<(), String> {
+	let mut tx = crate::db::begin_write(pool).await.map_err(|e| format!("db: {e}"))?;
 	for (key, value) in seeds {
 		let raw = serde_json::to_string(&value).map_err(|e| format!("encode default: {e}"))?;
 		sqlx::query(
@@ -500,10 +502,11 @@ async fn seed_defaults(
 		.bind(&key)
 		.bind(&raw)
 		.bind(&raw)
-		.execute(pool)
+		.execute(&mut **tx)
 		.await
 		.map_err(|e| format!("db: {e}"))?;
 	}
+	tx.commit().await.map_err(|e| format!("db: {e}"))?;
 	Ok(())
 }
 

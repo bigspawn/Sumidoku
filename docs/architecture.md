@@ -1648,7 +1648,11 @@ no alias is derived from migration text.
   aliases share one gate) before taking a pool connection, then starts
   `BEGIN IMMEDIATE` under the 30s `busy_timeout` within a 35s total deadline
   shared by gate wait and BEGIN, retrying a busy BEGIN a bounded number of
-  times with jittered backoff. Direct `pool.begin()` is only for read-only
+  times with jittered backoff. Single write statements take the same gate
+  through `execute_write` / `fetch_*_write`; a source-scanning test in
+  `store/mod.rs` rejects a write sent straight to the pool. Never call them
+  while holding a `WriteTx`: the gate is not reentrant.
+  Direct `pool.begin()` is only for read-only
   snapshots: a deferred transaction that writes after reading can hit
   `SQLITE_BUSY_SNAPSHOT`, which `busy_timeout` does not retry.
 - Library updates (`update/mod.rs`): serial per source, at most 3 sources at

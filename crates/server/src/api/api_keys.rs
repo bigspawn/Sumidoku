@@ -2,6 +2,7 @@
 //! sha256 fingerprints in the api_key table, and revoked by deleting the row. They act
 //! with the built-in admin's identity.
 
+use crate::db::WriteQuery;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::extract::{Path, State};
@@ -60,7 +61,7 @@ pub async fn create_key(
 		.bind(&hash)
 		.bind(name)
 		.bind(now)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	// The plaintext key appears only here; afterwards only the fingerprint exists
 	Ok(Json(json!({
@@ -76,7 +77,7 @@ pub async fn create_key(
 pub async fn revoke_key(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult<StatusCode> {
 	let deleted = sqlx::query("DELETE FROM api_key WHERE key_hash = ?")
 		.bind(&id)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	if deleted.rows_affected() == 0 {
 		return Err(ApiError::not_found("api key not found"));

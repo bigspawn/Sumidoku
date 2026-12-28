@@ -31,6 +31,7 @@ pub mod task;
 pub mod tracker;
 pub mod update;
 
+use crate::db::WriteQuery;
 use crate::error::{ApiError, ApiResult};
 use crate::model::{
 	ChapterProgress, ChapterRow, ChapterUserRow, MangaRow, SourceRow, chapter_from_row,
@@ -1235,7 +1236,7 @@ async fn reset_source_settings(
 			 ('oneshotsDir', 'exclusions', 'forceModifiedTime', 'analyzePages', 'analyzeMetadata')",
 		)
 		.bind(id)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 		if let Err(e) = crate::internal::local::scan::enqueue_scan(&state, Some(id), crate::task::PRIORITY_MANUAL, true).await {
 			tracing::warn!(source_id = id, "enqueue rescan on settings reset failed: {}", e.message());
@@ -1249,7 +1250,7 @@ async fn reset_source_settings(
 		.unwrap_or_else(|| json!({}));
 	sqlx::query("DELETE FROM source_setting WHERE source_id = ?")
 		.bind(id)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	crate::source::seed_source_defaults(&state.pool, id, settings.as_ref(), &doc)
 		.await
@@ -1267,7 +1268,7 @@ async fn clear_source_cache(
 	source_row(&state, id).await?;
 	sqlx::query("DELETE FROM source_cookie WHERE source_id = ?")
 		.bind(id)
-		.execute(&state.pool)
+		.execute_write(&state.pool)
 		.await?;
 	restart_if_loaded(&state, id).await?;
 	Ok(Json(json!({ "ok": true })))
