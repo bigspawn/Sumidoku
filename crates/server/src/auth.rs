@@ -94,6 +94,8 @@ pub struct AuthState {
 	/// In-memory copy of user 1's argon2 PHC string; None = auth disabled (no password configured)
 	admin_password_hash: RwLock<Option<String>>,
 	login_throttle: LoginThrottle,
+	/// When each API key's `last_used_at` was last sent to the database, by key fingerprint
+	key_stamps: Mutex<HashMap<String, Instant>>,
 }
 
 /// Failed logins a client may make before each further attempt has to wait
@@ -173,7 +175,19 @@ impl AuthState {
 			admin_username: username.to_string(),
 			admin_password_hash: RwLock::new(None),
 			login_throttle: LoginThrottle::default(),
+			key_stamps: Mutex::default(),
 		}
+	}
+
+	/// Claims the stamp before it is written: while the database is busy, further requests must not queue more
+	/// writes, each holding a pool connection
+	fn claim_key_stamp(&self, fingerprint: &str, now: Instant) -> bool {
+		let mut stamps = self.key_stamps.lock().unwrap_or_else(PoisonError::into_inner);
+		if stamps.get(fingerprint).is_some_and(|at| now.saturating_duration_since(*at) < KEY_STAMP_INTERVAL) {
+			return false;
+		}
+		stamps.insert(fingerprint.to_string(), now);
+		true
 	}
 
 	/// Built-in admin (user 1): passwordless deployments act as admin
@@ -310,7 +324,7 @@ static REVOCATION_TEST_CHECKED: tokio::sync::Notify = tokio::sync::Notify::const
 static REVOCATION_TEST_RESUME: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// `last_used_at` is shown to the user, so a minute of staleness saves a write per request.
-const KEY_USED_DEBOUNCE_SECS: i64 = 60;
+const KEY_STAMP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// UI-managed API key. Runs for every bearer token, session tokens included, so it only reads: a write
 /// here made each request wait for whatever held the write lock.
@@ -320,21 +334,19 @@ async fn api_key_user(state: &AppState, fingerprint: &str) -> ApiResult<Option<A
 		REVOCATION_TEST_CHECKED.notify_one();
 		REVOCATION_TEST_RESUME.notified().await;
 	}
-	let hit: Option<(Option<i64>, String)> = sqlx::query_as(
-		"SELECT k.last_used_at, u.username FROM api_key k JOIN user u ON u.id = 1 WHERE k.key_hash = ?",
-	)
-	.bind(fingerprint)
-	.fetch_optional(&state.pool)
-	.await?;
-	let Some((last_used_at, username)) = hit else {
+	let hit: Option<(String,)> =
+		sqlx::query_as("SELECT u.username FROM api_key k JOIN user u ON u.id = 1 WHERE k.key_hash = ?")
+			.bind(fingerprint)
+			.fetch_optional(&state.pool)
+			.await?;
+	let Some((username,)) = hit else {
 		return Ok(None);
 	};
-	let now = crate::model::unix_now();
-	if last_used_at.is_none_or(|at| now - at >= KEY_USED_DEBOUNCE_SECS) {
+	if state.auth.claim_key_stamp(fingerprint, Instant::now()) {
 		let (pool, fingerprint) = (state.pool.clone(), fingerprint.to_string());
 		tokio::spawn(async move {
 			let stamped = sqlx::query("UPDATE api_key SET last_used_at = ? WHERE key_hash = ?")
-				.bind(now)
+				.bind(crate::model::unix_now())
 				.bind(fingerprint)
 				.execute_write(&pool)
 				.await;

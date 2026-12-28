@@ -351,12 +351,22 @@ async fn ui_managed_api_keys() {
 	assert_ne!(stored_hash, key);
 	assert_eq!(stored_name, "cli");
 
-	// the key authenticates as the built-in admin without a login session
+	// the key authenticates as the built-in admin without a login session, and a long write elsewhere must not
+	// hold up authenticated reads, however many arrive meanwhile
 	let key_auth = format!("Bearer {key}");
-	let (status, headers, _) = request_with_headers(&app, "GET", "/api/v1/sources", None, &[("authorization", &key_auth)]).await;
-	assert_eq!(status, StatusCode::OK);
-	assert!(headers.get("set-cookie").is_none());
-	// stamped in the background, so the request never waits for a writer
+	let writer = pool.begin_with("BEGIN IMMEDIATE").await.expect("hold the write lock");
+	for credential in std::iter::repeat_n(&key_auth, 20).chain([&auth]) {
+		let headers = [("authorization", credential.as_str())];
+		let read = request_with_headers(&app, "GET", "/api/v1/sources", None, &headers);
+		let (status, headers, _) = tokio::time::timeout(std::time::Duration::from_secs(3), read)
+			.await
+			.expect("an authenticated read waited for the writer");
+		assert_eq!(status, StatusCode::OK);
+		assert!(headers.get("set-cookie").is_none());
+	}
+	writer.rollback().await.expect("release the write lock");
+
+	// stamped in the background, once the writer is done
 	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
 	loop {
 		let last_used: Option<i64> = sqlx::query_scalar("SELECT last_used_at FROM api_key WHERE key_hash = ?")
@@ -370,18 +380,6 @@ async fn ui_managed_api_keys() {
 		assert!(std::time::Instant::now() < deadline, "use refreshes last_used_at");
 		tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 	}
-
-	// a long write elsewhere must not hold up authenticated reads
-	let writer = pool.begin_with("BEGIN IMMEDIATE").await.expect("hold the write lock");
-	for credential in [&key_auth, &auth] {
-		let headers = [("authorization", credential.as_str())];
-		let read = request_with_headers(&app, "GET", "/api/v1/sources", None, &headers);
-		let (status, _, _) = tokio::time::timeout(std::time::Duration::from_secs(5), read)
-			.await
-			.expect("an authenticated read waited for the writer");
-		assert_eq!(status, StatusCode::OK);
-	}
-	writer.rollback().await.expect("release the write lock");
 
 	// the list contains only the UI-managed key
 	let (status, _, bytes) = request_with_headers(&app, "GET", "/api/v1/auth/api-keys", None, &[("authorization", &auth)]).await;
