@@ -374,7 +374,8 @@ async fn ui_managed_api_keys() {
 	// a long write elsewhere must not hold up authenticated reads
 	let writer = pool.begin_with("BEGIN IMMEDIATE").await.expect("hold the write lock");
 	for credential in [&key_auth, &auth] {
-		let read = request_with_headers(&app, "GET", "/api/v1/sources", None, &[("authorization", credential.as_str())]);
+		let headers = [("authorization", credential.as_str())];
+		let read = request_with_headers(&app, "GET", "/api/v1/sources", None, &headers);
 		let (status, _, _) = tokio::time::timeout(std::time::Duration::from_secs(5), read)
 			.await
 			.expect("an authenticated read waited for the writer");
