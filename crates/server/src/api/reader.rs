@@ -199,6 +199,10 @@ pub struct BatchUpdateRequest {
 	pub patch: ProgressPatch,
 }
 
+/// Chapters per write transaction of a batch update. One transaction for thousands of chapters held the write
+/// lock for seconds and stalled every other write; a batch cut short is safe to send again.
+const PROGRESS_BATCH: usize = 100;
+
 /// Whole-manga selection expands to the manga's untrashed chapters. Marking read additionally
 /// requires a readable chapter: a locked one vanished from the source and can only still be read
 /// from its downloaded artifact, so it is skipped until the user has it downloaded.
@@ -239,8 +243,9 @@ pub async fn batch_update_chapters(
 	if body.patch.is_empty() || (body.chapter_ids.is_empty() && body.manga_ids.is_empty()) {
 		return Ok(Json(json!({ "updated": 0 })));
 	}
-	let mut tx = crate::db::begin_write(&state.pool).await?;
-	let expanded = expand_manga_chapters(&mut tx, user.id, &body.manga_ids, body.patch.is_read == Some(true)).await?;
+	let mut read = state.pool.begin().await?;
+	let expanded = expand_manga_chapters(&mut read, user.id, &body.manga_ids, body.patch.is_read == Some(true)).await?;
+	read.rollback().await?;
 	// chapter ids keep the single-chapter guard semantics; the manga expansion merges deduplicated
 	let mut seen = std::collections::HashSet::new();
 	let chapter_ids: Vec<i64> = body
@@ -253,31 +258,34 @@ pub async fn batch_update_chapters(
 	let mut updated = 0;
 	let mut deletions = Vec::new();
 	let mut read_chapter_ids = Vec::new();
-	for chapter_id in &chapter_ids {
-		let page_count: Option<(i64, Option<i64>)> = sqlx::query_as(
-			"SELECT page_count, trashed_at FROM chapter WHERE id = ?",
-		)
-		.bind(chapter_id)
-		.fetch_optional(&mut **tx)
-		.await?;
-		let Some((page_count, trashed_at)) = page_count else {
-			continue;
-		};
-		// progress on a trashed chapter is meaningless (its files are gone): refuse the write the same way
-		// the single-chapter and read paths do, or a batch update would bypass the guard
-		if trashed_at.is_some() {
-			continue;
+	for chunk in chapter_ids.chunks(PROGRESS_BATCH) {
+		let mut tx = crate::db::begin_write(&state.pool).await?;
+		for chapter_id in chunk {
+			let page_count: Option<(i64, Option<i64>)> = sqlx::query_as(
+				"SELECT page_count, trashed_at FROM chapter WHERE id = ?",
+			)
+			.bind(chapter_id)
+			.fetch_optional(&mut **tx)
+			.await?;
+			let Some((page_count, trashed_at)) = page_count else {
+				continue;
+			};
+			// progress on a trashed chapter is meaningless (its files are gone): refuse the write the same way
+			// the single-chapter and read paths do, or a batch update would bypass the guard
+			if trashed_at.is_some() {
+				continue;
+			}
+			let progress = body.patch.apply(&mut tx, user.id, *chapter_id).await?;
+			if let Some(deletion) = read_deletion(&body.patch, page_count) {
+				deletions.push((*chapter_id, progress, deletion));
+			}
+			if progress.is_read {
+				read_chapter_ids.push(*chapter_id);
+			}
+			updated += 1;
 		}
-		let progress = body.patch.apply(&mut tx, user.id, *chapter_id).await?;
-		if let Some(deletion) = read_deletion(&body.patch, page_count) {
-			deletions.push((*chapter_id, progress, deletion));
-		}
-		if progress.is_read {
-			read_chapter_ids.push(*chapter_id);
-		}
-		updated += 1;
+		tx.commit().await?;
 	}
-	tx.commit().await?;
 	if !read_chapter_ids.is_empty() && state.tracker_tx.get().is_some() {
 		for chunk in read_chapter_ids.chunks(crate::api::MANGA_ID_QUERY_CHUNK) {
 			let placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
