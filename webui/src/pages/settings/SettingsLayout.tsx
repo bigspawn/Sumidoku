@@ -22,12 +22,9 @@ interface SettingsLayoutProps {
 export function SettingsLayout({ current, onSelect, panels }: SettingsLayoutProps) {
 	const { t } = useTranslation();
 	const active = SETTINGS_GROUPS.some(([key]) => key === current) ? current : 'general';
-	const [opened, setOpened] = useState<ReadonlySet<SettingsGroupKey>>(() => new Set([active]));
-	let visibleOpened = opened;
-	if (!opened.has(active)) {
-		visibleOpened = new Set(opened).add(active);
-		setOpened(visibleOpened);
-	}
+	// Opened sections stay mounted, so unsaved input survives switching between them
+	const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set([active]));
+	if (!opened.has(active)) setOpened(new Set(opened).add(active));
 	return (
 		<div className="settings-layout">
 			<nav className="settings-nav" aria-label={t('settings.groupNav')}>
@@ -47,7 +44,7 @@ export function SettingsLayout({ current, onSelect, panels }: SettingsLayoutProp
 			<div className="settings-panel">
 				{SETTINGS_GROUPS.map(([key]) => (
 					<div key={key} data-settings-panel={key} hidden={active !== key}>
-						{visibleOpened.has(key) ? panels[key] : null}
+						{opened.has(key) ? panels[key] : null}
 					</div>
 				))}
 			</div>

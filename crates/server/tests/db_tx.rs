@@ -353,3 +353,13 @@ fn is_sqlite_busy_matches_only_the_busy_code_family() {
 	assert!(!is_sqlite_busy(&sqlx::Error::RowNotFound));
 	assert!(!is_sqlite_busy(&fake_database_error("not-a-code")));
 }
+
+#[tokio::test]
+async fn pool_waits_30_seconds_for_a_locked_database() {
+	let (_tmp, pool) = migrated_pool().await;
+	let millis: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+		.fetch_one(&pool)
+		.await
+		.expect("busy_timeout");
+	assert_eq!(millis, 30_000);
+}

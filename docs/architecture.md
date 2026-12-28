@@ -136,10 +136,12 @@ no alias is derived from migration text.
   the hub through one ordered channel. A lagged client connection ends so
   native `EventSource` reconnects; a lagged forwarding subscription instead
   asks each connection for a fresh snapshot. Heartbeat comments are sent every
-  15 seconds. The browser keeps one SSE connection open across route changes;
-  `AppLayout` starts it only when the auth state allows and stops it on logout,
-  password change and unauthorized responses. The manga detail page also seeds
-  active downloads with `GET /downloads` (optionally filtered with `mangaId`)
+  15 seconds. The browser keeps one SSE connection open across route changes:
+  `AppLayout` and the full-screen reader each hold a lease while the auth state
+  allows, and releasing the last lease closes the stream after a one-second
+  grace period so moving between them does not reconnect. Logout (a lease that
+  disallows events) and unauthorized responses still close it at once. The
+  manga detail page also seeds active downloads with `GET /downloads?mangaId=`
   and merges pending events into that response; only a live snapshot replaces
   the seed. Browser API requests use the
   login cookie, CLI clients may use bearer authentication, and URL access
@@ -1435,7 +1437,7 @@ no alias is derived from migration text.
   and stores them under `config_dir/page-blobs/<chapter_id>/<idx>.png`; the
   page row keeps just the file name. The reader (`api/page.rs`) and
   downloads (`download/mod.rs:page_bytes`) read the blob; chapter dirs whose chapter row is gone
-  are swept at startup (`source/mod.rs:sweep_page_blobs`).
+  are swept by the startup cache reconciliation (`cache::reconcile_all`).
 - Downloaded chapters read from the product (`download/mod.rs:pages_from_product`,
   `read_product_page`): a finished download artifact is the preferred reader page source.
   `GET /chapter/{id}/pages` derives the page list from the product (text entries inlined as
@@ -1475,7 +1477,7 @@ no alias is derived from migration text.
   legacy `width` query parameter is ignored. Missing metadata takes the
   normal original path. Recency writes on image and page-list read paths
   are best effort and log failures without failing the response. A chapter
-  reload (`materialize_image_pages`' wipe) or the startup blob sweep
+  reload (`materialize_image_pages`' wipe) or the startup cache reconciliation
   invalidates cached originals for free. Downloads and finished products
   stay byte-identical to the unmodified pipeline. Local covers still
   downsample to a 600px longest edge on cache miss via

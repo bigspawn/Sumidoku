@@ -157,7 +157,6 @@ pub async fn build_app_with_state(
 	tokio::spawn(internal::local::scan::run_scheduler(state.clone()));
 	let backups = backup::BackupScheduler::new(state.pool.clone(), state.config.clone());
 	downloads.recover().await;
-	source::sweep_page_blobs(&state.pool, &state.config.page_blobs_dir()).await;
 	tokio::spawn(downloads.run());
 	tokio::spawn(updater.run());
 	tokio::spawn(backups.run());
