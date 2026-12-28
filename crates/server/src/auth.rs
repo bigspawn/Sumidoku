@@ -1,4 +1,4 @@
-use crate::db::{WriteQuery, WriteQueryAs};
+use crate::db::WriteQuery;
 use crate::error::{ApiError, ApiResult, Error};
 use crate::state::AppState;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
@@ -309,25 +309,41 @@ static REVOCATION_TEST_CHECKED: tokio::sync::Notify = tokio::sync::Notify::const
 #[cfg(test)]
 static REVOCATION_TEST_RESUME: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
-/// UI-managed API key: the atomic update checks existence and refreshes last_used_at without leaving a revocation window
+/// `last_used_at` is shown to the user, so a minute of staleness saves a write per request.
+const KEY_USED_DEBOUNCE_SECS: i64 = 60;
+
+/// UI-managed API key. Runs for every bearer token, session tokens included, so it only reads: a write
+/// here made each request wait for whatever held the write lock.
 async fn api_key_user(state: &AppState, fingerprint: &str) -> ApiResult<Option<AuthUser>> {
 	#[cfg(test)]
 	if fingerprint == REVOCATION_TEST_FINGERPRINT {
 		REVOCATION_TEST_CHECKED.notify_one();
 		REVOCATION_TEST_RESUME.notified().await;
 	}
-	let hit: Option<(String,)> = sqlx::query_as("UPDATE api_key SET last_used_at = ? WHERE key_hash = ? RETURNING key_hash")
-		.bind(crate::model::unix_now())
-		.bind(fingerprint)
-		.fetch_optional_write(&state.pool)
-		.await?;
-	if hit.is_none() {
+	let hit: Option<(Option<i64>, String)> = sqlx::query_as(
+		"SELECT k.last_used_at, u.username FROM api_key k JOIN user u ON u.id = 1 WHERE k.key_hash = ?",
+	)
+	.bind(fingerprint)
+	.fetch_optional(&state.pool)
+	.await?;
+	let Some((last_used_at, username)) = hit else {
 		return Ok(None);
+	};
+	let now = crate::model::unix_now();
+	if last_used_at.is_none_or(|at| now - at >= KEY_USED_DEBOUNCE_SECS) {
+		let (pool, fingerprint) = (state.pool.clone(), fingerprint.to_string());
+		tokio::spawn(async move {
+			let stamped = sqlx::query("UPDATE api_key SET last_used_at = ? WHERE key_hash = ?")
+				.bind(now)
+				.bind(fingerprint)
+				.execute_write(&pool)
+				.await;
+			if let Err(error) = stamped {
+				tracing::warn!("stamping API key use failed: {error}");
+			}
+		});
 	}
-	let row: Option<(String,)> = sqlx::query_as("SELECT username FROM user WHERE id = 1")
-		.fetch_optional(&state.pool)
-		.await?;
-	Ok(row.map(|(username,)| AuthUser { id: 1, username }))
+	Ok(Some(AuthUser { id: 1, username }))
 }
 
 async fn bearer_user(state: &AppState, token: Option<String>) -> ApiResult<Option<AuthUser>> {
