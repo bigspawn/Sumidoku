@@ -15,7 +15,7 @@ use image::ImageReader;
 use serde_json::json;
 use std::io::Cursor;
 use std::time::{Duration, Instant};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 /// The same key and plaintext as reconciled with rawimg-src/src/lib.rs (2x2 RGBA red-green/blue-white)
 const KEY: u8 = 0x5A;

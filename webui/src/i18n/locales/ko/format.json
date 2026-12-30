@@ -4,9 +4,6 @@
     "minutesAgo_other": "{{count}}분 전",
     "hoursAgo_other": "{{count}}시간 전",
     "daysAgo_other": "{{count}}일 전",
-    "durationSeconds": "{{seconds}}초",
-    "durationMinutes": "{{minutes}}분 {{seconds}}초",
-    "durationHours": "{{hours}}시간 {{minutes}}분",
     "status": {
       "ongoing": "연재 중",
       "completed": "완결",

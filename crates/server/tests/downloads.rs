@@ -11,7 +11,7 @@ use common::{
 use common::PNG;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 use sumidoku_server::config::Config;
 use sumidoku_server::download::sanitize;
 

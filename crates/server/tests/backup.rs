@@ -7,7 +7,7 @@ use common::{
 	source_by_key, test_app,
 };
 use serde_json::{Value, json};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 const SOURCE_KEY: &str = "en.example-source";
 

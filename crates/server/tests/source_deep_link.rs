@@ -12,7 +12,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use common::{TestApp, base_config, baseurl_wasm_path, deeplink_wasm_path, install_fixture_source, request};
 use serde_json::{Value, json};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 /// App with two sources: deeplink (has DeepLinkHandler) + baseurl (no export, the 501 unsupported control)
 async fn dual_source_app() -> TestApp {

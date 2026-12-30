@@ -4,7 +4,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use common::*;
 use serde_json::{Value, json};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 const PASSWORD: &str = "secret";
 

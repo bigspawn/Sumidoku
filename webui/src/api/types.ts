@@ -860,20 +860,13 @@ export type RecentPage = {
 	hasNextPage: boolean;
 };
 
-export type ReconcileResult = {
-	chapters: number;
-};
-
 export type ReconcileStatus = {
 	status: "idle" | "running" | "completed" | "failed" | "cancelled";
-	generation: number;
 	total: number;
 	processed: number;
 	startedAt: number | null;
 	finishedAt: number | null;
-	durationMs: number | null;
 	error: string | null;
-	result: ReconcileResult | null;
 	cancelRequested: boolean;
 };
 

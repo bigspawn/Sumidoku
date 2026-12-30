@@ -8,7 +8,7 @@ use common::{
 	request, request_full, source_by_key, test_app,
 };
 use serde_json::{Value, json};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 // 1x1 transparent PNG
 const PNG: &[u8] = &[

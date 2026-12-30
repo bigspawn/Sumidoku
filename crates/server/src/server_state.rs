@@ -14,8 +14,6 @@ pub(crate) const LIBRARY_LAST_SCHEDULED_RUN_AT: &str = "library.last_scheduled_r
 pub(crate) const LIBRARY_LAST_UPDATE_FINISHED_AT: &str = "library.last_update_finished_at";
 pub(crate) const LOCAL_LAST_SCAN_AT: &str = "local.last_scan_at";
 pub(crate) const OPDS_LOCATOR_KEY: &str = "opds.locator_key";
-/// Last started chapter-cache reconcile generation, kept across restarts so run ids stay monotonic.
-pub(crate) const RECONCILE_GENERATION: &str = "reconcile.generation";
 
 /// These names lived in `setting` before migration 0032, so old backups and clients can still send
 /// them; the settings write path and backup restore drop them rather than recreate a dead row.
@@ -27,7 +25,7 @@ pub(crate) const KEYS: [&str; 6] = [
 	LIBRARY_LAST_UPDATE_FINISHED_AT,
 	LOCAL_LAST_SCAN_AT,
 ];
-const PRIVATE_KEYS: [&str; 2] = [OPDS_LOCATOR_KEY, RECONCILE_GENERATION];
+const PRIVATE_KEYS: [&str; 1] = [OPDS_LOCATOR_KEY];
 
 pub(crate) fn is_internal_key(key: &str) -> bool {
 	KEYS.contains(&key) || PRIVATE_KEYS.contains(&key)
@@ -74,30 +72,6 @@ pub(crate) async fn clear<'e, E: Executor<'e, Database = Sqlite>>(db: E, key: &s
 		.execute(db)
 		.await?;
 	Ok(())
-}
-
-/// Atomically reserves and persists the next reconcile generation. The write transaction serializes
-/// concurrent callers on the same database, so a restart continues after the last committed run.
-pub(crate) async fn next_reconcile_generation(pool: &SqlitePool) -> ApiResult<u64> {
-	let mut tx = crate::db::begin_write(pool).await?;
-	let current = get(&mut **tx, RECONCILE_GENERATION).await?;
-	let current = match current {
-		Some(raw) => raw
-			.parse::<u64>()
-			.map_err(|_| crate::error::ApiError::internal("reconcile generation is invalid"))?,
-		None => 0,
-	};
-	let next = current.saturating_add(1);
-	sqlx::query(
-		"INSERT INTO server_state (key, value) VALUES (?, ?)
-		 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-	)
-	.bind(RECONCILE_GENERATION)
-	.bind(next.to_string())
-	.execute(&mut **tx)
-	.await?;
-	tx.commit().await?;
-	Ok(next)
 }
 
 pub(crate) async fn time(pool: &SqlitePool, key: &str) -> ApiResult<Option<i64>> {

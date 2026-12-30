@@ -6,17 +6,10 @@ import { formatBytes } from '../../lib/format';
 export interface ChapterCacheSourcesProps {
 	sources: Array<ChapterCacheSourceStats>;
 	clearing: boolean;
-	/** Reconcile blocks cache clearing until the run finishes */
-	disabled?: boolean;
 	onClear: (sourceId: number) => void;
 }
 
-export function ChapterCacheSources({
-	sources,
-	clearing,
-	disabled = false,
-	onClear
-}: ChapterCacheSourcesProps) {
+export function ChapterCacheSources({ sources, clearing, onClear }: ChapterCacheSourcesProps) {
 	const { t } = useTranslation();
 	if (sources.length === 0) return null;
 	return (
@@ -33,7 +26,7 @@ export function ChapterCacheSources({
 					</span>
 					<Button
 						variant="danger"
-						disabled={clearing || disabled}
+						disabled={clearing}
 						onClick={() => onClear(source.sourceId)}
 					>
 						{t('settings.clearSourceChapterCache')}

@@ -5,7 +5,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::Response;
 use common::{
-	TestApp, build_app_ready, connect_db, install_fixture_source, partial_wasm_path, point_page_at_local, register_example_manga,
+	TestApp, connect_db, install_fixture_source, partial_wasm_path, point_page_at_local, register_example_manga,
 	request, serve_bytes, test_app,
 };
 use serde_json::Value;
@@ -293,7 +293,7 @@ async fn webui_script_app(script: &str) -> TestApp {
 	std::fs::write(webui.join("assets/app.js"), script).expect("script");
 	let config = common::base_config(&tmp);
 	let db_path = tmp.path().join("test.db");
-	let app = build_app_ready(config).await.expect("build app");
+	let app = sumidoku_server::build_app(config).await.expect("build app");
 	TestApp::new(app, tmp, db_path)
 }
 

@@ -4,7 +4,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use common::{TestApp, base_config, fixture_dir, install_fixture_source, request, test_app};
 use serde_json::{Value, json};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 /// Installs three fixture sources (example + two copies of the same wasm) and returns the list sorted by id
 async fn install_three(app: &Router, tmp: &tempfile::TempDir) -> Vec<Value> {

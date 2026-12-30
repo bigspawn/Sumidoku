@@ -7,9 +7,6 @@
     "hoursAgo_other": "{{count}} ore fa",
     "daysAgo_one": "{{count}} giorno fa",
     "daysAgo_other": "{{count}} giorni fa",
-    "durationSeconds": "{{seconds}} s",
-    "durationMinutes": "{{minutes}} min {{seconds}} s",
-    "durationHours": "{{hours}} h {{minutes}} min",
     "status": {
       "ongoing": "In corso",
       "completed": "Completato",

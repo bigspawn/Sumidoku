@@ -51,7 +51,6 @@ async fn snapshot(state: &Arc<AppState>, user_id: i64) -> Result<Value, crate::e
 		"running": manager.is_running(),
 		"downloads": downloads,
 		"updateSummary": scheduler.summary().await.visible_to(user_id),
-		"reconcile": state.reconcile.status(),
 	}))
 }
 

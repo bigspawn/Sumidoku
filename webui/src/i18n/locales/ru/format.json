@@ -13,9 +13,6 @@
     "daysAgo_few": "{{count}} дня назад",
     "daysAgo_many": "{{count}} дней назад",
     "daysAgo_other": "{{count}} дня назад",
-    "durationSeconds": "{{seconds}} с",
-    "durationMinutes": "{{minutes}} мин {{seconds}} с",
-    "durationHours": "{{hours}} ч {{minutes}} мин",
     "status": {
       "ongoing": "Выходит",
       "completed": "Завершено",

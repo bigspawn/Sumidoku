@@ -52,19 +52,6 @@ async function until(predicate) {
 	assert.fail('timed out waiting for query refetch');
 }
 
-const idleReconcile = {
-	status: 'idle',
-	generation: 0,
-	total: 0,
-	processed: 0,
-	startedAt: null,
-	finishedAt: null,
-	durationMs: null,
-	error: null,
-	result: null,
-	cancelRequested: false
-};
-
 test('authenticated stream leases share one connection and stop it after the last owner releases', async (t) => {
 	const instances = installMockEventSource(t);
 	const vite = await makeVite();
@@ -134,7 +121,7 @@ test('finished downloads, snapshots and reconnects refetch active page/cache que
 			&& queries.get('["chapter",8,"pages"]')() === 2
 			&& queries.get('["chapter-cache"]')() === 3);
 
-		source.emit('snapshot', { type: 'snapshot', downloads: [], reconcile: idleReconcile });
+		source.emit('snapshot', { type: 'snapshot', downloads: [] });
 		await until(() => queries.get('["chapter",7,"pages"]')() === 4
 			&& queries.get('["chapter",8,"pages"]')() === 3
 			&& queries.get('["chapter-cache"]')() === 4);
@@ -142,7 +129,7 @@ test('finished downloads, snapshots and reconnects refetch active page/cache que
 		unsubscribe();
 		const callsAfterCleanup = [...queries.values()].map((read) => read());
 		source.emit('download', { type: 'finished', chapterId: 7, downloaded: 3, total: 3 });
-		source.emit('snapshot', { type: 'snapshot', downloads: [], reconcile: idleReconcile });
+		source.emit('snapshot', { type: 'snapshot', downloads: [] });
 		source.onerror();
 		source.onopen();
 		await new Promise((resolve) => setImmediate(resolve));

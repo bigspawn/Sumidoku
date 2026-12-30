@@ -13,7 +13,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 // matches the issue's 4K page magnitude: 3000x4500 RGBA ≈ 54MB
 const BIG_W: u32 = 3000;

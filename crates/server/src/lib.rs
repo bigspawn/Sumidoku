@@ -44,9 +44,8 @@ use tower_http::trace::{DefaultOnResponse, TraceLayer};
 
 const COMPRESSION_MIN_BYTES: u64 = 1024;
 
-/// Responses eligible for gzip by Content-Type allowlist. A deny-by-default list keeps chapter
-/// files, backups, images and the NDJSON/SSE streams uncompressed, preserving their bytes and
-/// Content-Length and line-by-line streaming.
+/// An allowlist, so chapter files, backups and images keep their Content-Length and the NDJSON and
+/// SSE streams are not held back in the encoder.
 #[derive(Clone, Copy)]
 struct CompressibleContentType;
 
@@ -81,25 +80,7 @@ impl Predicate for CompressibleContentType {
 	}
 }
 
-/// Builds the server router for one configured instance.
-///
-/// # Errors
-/// Returns an error when directories, the database pool, startup tasks or the router cannot be initialized.
 pub async fn build_app(config: Config) -> Result<Router, Error> {
-	Ok(build_app_with_state(config).await?.0)
-}
-
-/// Builds the router together with the shared state so callers that must mutate the database or
-/// cache directories deterministically can await background startup reconciliation first.
-///
-/// # Panics
-/// Panics only if an internal once-only service cell was already initialized during assembly.
-///
-/// # Errors
-/// Returns an error when directories, the database pool, startup tasks or the router cannot be initialized.
-pub async fn build_app_with_state(
-	config: Config,
-) -> Result<(Router, std::sync::Arc<state::AppState>), Error> {
 	std::fs::create_dir_all(&config.covers_dir)?;
 	std::fs::create_dir_all(&config.downloads_dir)?;
 	std::fs::create_dir_all(config.sources_dir())?;
@@ -111,9 +92,8 @@ pub async fn build_app_with_state(
 	let state = state::AppState::new(pool, config, defaults_tx, cookie_tx);
 	std::fs::create_dir_all(state.config.page_blobs_dir())?;
 	std::fs::create_dir_all(state.config.config_dir.join("opds-cbz"))?;
-	// Handed to the background reconciliation, whose file cleanup would delete staging
-	// directories of downloads and readers spawned during assembly.
-	let reconcile_lease = state.chapter_cache_gate.clone().write_owned().await;
+	// Spawned, not awaited: on a slow disk a full pass kept the port closed for tens of minutes (#672).
+	cache::spawn_startup_reconcile(&state);
 	{
 		let cache_state = state.clone();
 		tokio::spawn(async move {
@@ -138,7 +118,6 @@ pub async fn build_app_with_state(
 	assert!(state.events.set(event_hub.clone()).is_ok());
 	event_hub.forward_downloads(downloads.clone());
 	event_hub.forward_update(updater.clone());
-	event_hub.forward_reconcile(&state.reconcile);
 	let tasks = task::TaskManager::new(&state);
 	assert!(state.tasks.set(tasks.clone()).is_ok());
 	event_hub.forward_tasks(tasks.clone());
@@ -193,26 +172,9 @@ pub async fn build_app_with_state(
 			tracing::info!("current RSS unreadable on this platform; RSS monitor disabled");
 		}
 	}
-	{
-		let reconcile_state = state.clone();
-		let mut guard = match state.reconcile.try_start().await {
-			Ok(Ok(guard)) => guard,
-			Ok(Err(_)) => {
-				return Err(Error::Local(
-					"chapter cache reconciliation is already running during startup".into(),
-				));
-			}
-			Err(error) => return Err(Error::Local(error.message().to_string())),
-		};
-		guard.hold_lease(reconcile_lease);
-		guard.mark_startup(state.clone());
-		tokio::spawn(async move {
-			cache::run_reconcile(reconcile_state, guard).await;
-		});
-	}
 	let app = api::router(state.clone());
-	let compression = CompressionLayer::new()
-		.compress_when(CompressibleContentType.and(SizeAbove::new(COMPRESSION_MIN_BYTES)));
+	let compression =
+		CompressionLayer::new().compress_when(CompressibleContentType.and(SizeAbove::new(COMPRESSION_MIN_BYTES)));
 	let trace = TraceLayer::new_for_http()
 		.make_span_with(|request: &Request| {
 			tracing::info_span!(
@@ -222,12 +184,7 @@ pub async fn build_app_with_state(
 			)
 		})
 		.on_response(DefaultOnResponse::new().level(tracing::Level::INFO));
-	Ok((
-		webui_fallback(app, &state.config.webui_dir)
-			.layer(compression)
-			.layer(trace),
-		state,
-	))
+	Ok(webui_fallback(app, &state.config.webui_dir).layer(compression).layer(trace))
 }
 
 fn webui_fallback(app: Router, webui_dir: &std::path::Path) -> Router {
@@ -286,5 +243,22 @@ async fn webui_embedded_fallback(req: Request) -> Response {
 	match webui_assets::get("index.html") {
 		Some((mime, body)) => webui_assets::embedded_response("index.html", mime, body),
 		None => ApiError::not_found("route not found").into_response(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	/// `main` binds the TCP listener only after `build_app` returns, so cache reconciliation
+	/// must be spawned rather than awaited here (#672).
+	#[test]
+	fn build_app_does_not_await_cache_reconciliation() {
+		let source = include_str!("lib.rs").replace("\r\n", "\n");
+		let start = source.find("pub async fn build_app(").expect("build_app");
+		let body = &source[start..];
+		let end = body[1..].find("\nfn ").map(|offset| offset + 1).expect("end of build_app");
+		let body = &body[..end];
+		assert!(body.contains("spawn_startup_reconcile("), "build_app must spawn startup reconciliation");
+		assert!(!body.contains("reconcile_all("), "build_app must not await reconcile_all inline");
+		assert!(!body.contains("sweep_page_blobs("), "orphan blobs are swept by reconcile_all");
 	}
 }

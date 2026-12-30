@@ -10,7 +10,7 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 fn write_page(dir: &Path, name: &str, bytes: &[u8]) {
 	std::fs::create_dir_all(dir).expect("mkdir chapter");

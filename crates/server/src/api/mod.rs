@@ -182,10 +182,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 			"/api/v1/cache/chapters/reconcile",
 			get(chapter_cache_reconcile_status).post(start_chapter_cache_reconcile),
 		)
-		.route(
-			"/api/v1/cache/chapters/reconcile/cancel",
-			post(cancel_chapter_cache_reconcile),
-		)
+		.route("/api/v1/cache/chapters/reconcile/cancel", post(cancel_chapter_cache_reconcile))
 		.route("/api/v1/cache/covers", get(cover::get_cover_cache_stats))
 		.route("/api/v1/cache/covers/clear", post(cover::clear_cover_cache))
 		.route("/api/v1/downloads/delete", post(crate::api::download::delete_downloads))
@@ -2042,22 +2039,17 @@ async fn chapters_json(state: &AppState, user_id: i64, manga_id: i64, order_by: 
 	Ok(json!(chapters))
 }
 
-async fn chapter_cache_reconcile_status(
-	State(state): State<Arc<AppState>>,
-) -> Json<crate::cache::ReconcileStatus> {
+async fn chapter_cache_reconcile_status(State(state): State<Arc<AppState>>) -> Json<crate::cache::ReconcileStatus> {
 	Json(state.reconcile.status())
 }
 
-async fn start_chapter_cache_reconcile(
-	State(state): State<Arc<AppState>>,
-) -> ApiResult<Json<crate::cache::ReconcileStatus>> {
-	Ok(Json(crate::cache::trigger_reconcile(&state).await?))
+async fn start_chapter_cache_reconcile(State(state): State<Arc<AppState>>) -> Json<crate::cache::ReconcileStatus> {
+	crate::cache::spawn_recount(&state);
+	Json(state.reconcile.status())
 }
 
-async fn cancel_chapter_cache_reconcile(
-	State(state): State<Arc<AppState>>,
-) -> Json<crate::cache::ReconcileStatus> {
-	Json(state.reconcile.request_cancel())
+async fn cancel_chapter_cache_reconcile(State(state): State<Arc<AppState>>) -> Json<crate::cache::ReconcileStatus> {
+	Json(state.reconcile.cancel())
 }
 
 async fn chapter_cache_stats(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {

@@ -3885,7 +3885,7 @@
         ],
         "operationId": "streamEvents",
         "summary": "Stream download and library update events over SSE",
-        "description": "The stream replays retained events newer than Last-Event-ID, then sends a current snapshot, then live events. The in-memory ring retains the latest 1024 events; ring overflow or a process restart makes the snapshot authoritative. A cursor beyond the current maximum id is reset to the snapshot. Event ids are monotonically increasing and duplicate ids are suppressed. Snapshot query failures close the stream so the client can reconnect and resynchronize. Reconcile progress events are throttled to at least 1000 chapters apart while start, cancel and terminal events are always recorded. A heartbeat comment is sent every 15 seconds.",
+        "description": "The stream replays retained events newer than Last-Event-ID, then sends a current snapshot, then live events. The in-memory ring retains the latest 1024 events; ring overflow or a process restart makes the snapshot authoritative. A cursor beyond the current maximum id is reset to the snapshot. Event ids are monotonically increasing and duplicate ids are suppressed. Snapshot query failures close the stream so the client can reconnect and resynchronize. A heartbeat comment is sent every 15 seconds.",
         "security": [
           {
             "bearerAuth": []
@@ -3916,13 +3916,6 @@
               "schema": {
                 "$ref": "#/components/schemas/EventSnapshot"
               }
-            },
-            {
-              "name": "reconcile",
-              "schema": {
-                "$ref": "#/components/schemas/ReconcileStatus"
-              },
-              "description": "Sent on trigger, cancel request, terminal transition, and throttled progress at least 1000 chapters apart."
             },
             {
               "name": "download",
@@ -5428,8 +5421,8 @@
         "tags": [
           "cache"
         ],
-        "operationId": "getChapterCacheReconcileStatus",
-        "summary": "Get chapter cache reconciliation job status",
+        "operationId": "chapterCacheReconcileStatus",
+        "summary": "Get the state of the chapter cache reconciliation",
         "responses": {
           "200": {
             "description": "Current reconciliation status",
@@ -5454,8 +5447,8 @@
           "cache"
         ],
         "operationId": "startChapterCacheReconcile",
-        "summary": "Start chapter cache reconciliation in the background",
-        "description": "Idempotent while a run is active: returns the current status instead of starting a second run. Failures are reported in the status rather than the HTTP response.",
+        "summary": "Recount chapter cache sizes in the background",
+        "description": "Returns the current status without starting a second run while one is active. Failures are reported in the status.",
         "responses": {
           "200": {
             "description": "Current reconciliation status",
@@ -5482,8 +5475,8 @@
           "cache"
         ],
         "operationId": "cancelChapterCacheReconcile",
-        "summary": "Request cooperative cancellation of chapter cache reconciliation",
-        "description": "Sets cancelRequested while a run is active, including the startup run. Cancellation is checked while waiting for the cache gate, between filesystem scan entries, after each scan phase and between upsert batches; already committed batches stay accounted and unprocessed chapters are left for the next run, while accumulated batch failures still finalize as failed. Cancelling before the gate is acquired finalizes with total and processed at zero. Idempotent on terminal status.",
+        "summary": "Stop the running reconciliation",
+        "description": "Takes effect between batches; committed batches stay. Does nothing when no run is active.",
         "responses": {
           "200": {
             "description": "Current reconciliation status",
@@ -10433,15 +10426,11 @@
           {
             "type": "object",
             "required": [
-              "updateSummary",
-              "reconcile"
+              "updateSummary"
             ],
             "properties": {
               "updateSummary": {
                 "$ref": "#/components/schemas/UpdateSummary"
-              },
-              "reconcile": {
-                "$ref": "#/components/schemas/ReconcileStatus"
               }
             }
           }
@@ -12055,31 +12044,15 @@
           }
         }
       },
-      "ReconcileResult": {
-        "type": "object",
-        "required": [
-          "chapters"
-        ],
-        "properties": {
-          "chapters": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          }
-        }
-      },
       "ReconcileStatus": {
         "type": "object",
         "required": [
           "status",
-          "generation",
           "total",
           "processed",
           "startedAt",
           "finishedAt",
-          "durationMs",
           "error",
-          "result",
           "cancelRequested"
         ],
         "properties": {
@@ -12093,49 +12066,27 @@
               "cancelled"
             ]
           },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "description": "Monotonic run identifier persisted across server restarts; increments on every started reconcile run, including startup and manual triggers."
-          },
           "total": {
             "type": "integer",
-            "format": "int64",
             "minimum": 0
           },
           "processed": {
             "type": "integer",
-            "format": "int64",
             "minimum": 0
           },
           "startedAt": {
             "type": "integer",
-            "format": "int64",
-            "nullable": true
+            "nullable": true,
+            "format": "int64"
           },
           "finishedAt": {
             "type": "integer",
-            "format": "int64",
-            "nullable": true
-          },
-          "durationMs": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "nullable": true
+            "nullable": true,
+            "format": "int64"
           },
           "error": {
             "type": "string",
             "nullable": true
-          },
-          "result": {
-            "nullable": true,
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ReconcileResult"
-              }
-            ]
           },
           "cancelRequested": {
             "type": "boolean"

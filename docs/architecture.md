@@ -116,21 +116,16 @@ no alias is derived from migration text.
   the same PR as route or payload changes. Both Docker smoke tests require the
   spec and docs page.
 - Unified event stream (`events.rs`, `api/events.rs`): `GET /api/v1/events`
-  is a same-origin SSE endpoint for downloads, library updates and chapter
-  cache reconciliation. The event hub subscribes to the existing
-  download/update broadcasts and the reconcile job and keeps the latest 1024
-  events in process memory, in id order. A new connection replays retained
-  events after `Last-Event-ID`, sends a current download/update/reconcile
+  is a same-origin SSE endpoint for downloads and library updates. The event
+  hub subscribes to the existing download/update broadcasts and keeps the
+  latest 1024 events in process memory, in id order. A new connection replays
+  retained events after `Last-Event-ID`, sends a current download/update
   snapshot, then sends live events with duplicate ids suppressed. Ring
   overflow or a process restart simply makes the snapshot authoritative. A
   cursor beyond the current maximum id is reset to that snapshot. Snapshot
   query failures close the stream instead of presenting an empty download
   list as current. The event names are `snapshot`, `download`, `running`,
-  `update`, `updateSummary`, `updateComplete` and `reconcile`; the snapshot
-  includes a `reconcile` `ReconcileStatus` field, and `reconcile` events are
-  instance-wide. Reconcile progress events are throttled (roughly every 1000
-  chapters; start, cancel and terminal states always send), while status polls
-  remain exact. `updateSummary` carries the
+  `update`, `updateSummary` and `updateComplete`. `updateSummary` carries the
   start and per-item counts, while `updateComplete` carries the final stopped
   state, so the updates page does not poll. Update jobs and summaries reach
   the hub through one ordered channel. A lagged client connection ends so
@@ -1348,34 +1343,29 @@ no alias is derived from migration text.
   to zero immediately. Advisory recency touches are debounced to at most one
   SQLite write per chapter per minute, and the five-minute grace absorbs the
   lag. Cache stats `enabled` means the budget is positive.
-  Startup reconciliation runs in the background while the server starts: it
-  removes orphan cache files under the global `chapter_cache_gate` write lease,
-  then recomputes per-chapter accounting in batches, each under the global read
-  lease and the read and accounting leases of its own chapters, so reads and
-  downloads continue. Failed batches fall back to savepoints; start, progress,
-  finish, cancellation and failure are logged. A 60-second sweep evicts
-  least-recently-used chapters above the soft limit, allowing a five-minute
-  grace period; it skips when the file cleanup or a clear holds the gate, and
-  skips chapters of the batch being counted. Page reads and whole-download packaging hold a global read lease and
-  per-chapter read lease; refresh takes that chapter's write lease, and manual
-  clear takes the global write lease before removing page rows and derived
-  assets. Reconciliation is exposed as `ReconcileStatus` (`generation`
-  monotonic run id persisted in `server_state` across server restarts: every
-  started run, startup or manual, atomically reserves the next value so a
-  restarted server never repeats a previous generation; `status` idle,
-  running, completed, failed or cancelled; `total`/`processed`,
-  `startedAt`/`finishedAt`/`durationMs`, `error`, `result.chapters`,
-  `cancelRequested`) through
-  `GET /api/v1/cache/chapters/reconcile` (status),
-  `POST /api/v1/cache/chapters/reconcile` (idempotent start; failures land in
-  status) and `POST /api/v1/cache/chapters/reconcile/cancel` (cooperative
-  cancellation allowed for startup and manual runs, checked while waiting for
-  the gate, during pre-batch scans and between batches, keeping committed
-  batches; cancelling before the lease is acquired does not queue behind
-  readers; accumulated batch failures still finalize as failed rather than
-  being hidden by cancellation). The settings UI disables global and
-  per-source cache clearing while reconciliation is running or its status is
-  unknown, and keys stale-response merging/invalidation on `generation`. Clearing preserves page count and
+  Startup cache reconciliation (`cache::reconcile_all`) runs in a background
+  task spawned by `build_app`, so the listener is never held behind it; a
+  failure is logged instead of aborting startup. Under the global cache write
+  lease it sweeps top-level orphan, `.previous` and `.staging` entries in
+  `page-blobs/` and `opds-cbz/`, checking chapter existence inside the lease
+  for only the ids found on disk. It then visits only chapters that can hold
+  cached bytes (an existing `chapter_cache_state` row, `page` rows, or files on
+  disk), skipping any chapter currently held for refresh or eviction, taking
+  each chapter's accounting lock across measurement (which also clears crash
+  leftovers in `originals/*.staging`), writing nothing when the stored
+  breakdown already matches, and committing the changed rows in batches of 128.
+  `GET /api/v1/cache/chapters/reconcile` reports the state, progress and error
+  of the current or last pass (kept in memory), `POST` to it starts a recount
+  and `POST …/reconcile/cancel` stops one between batches; one pass runs at a
+  time. A manual recount skips the orphan sweep, so it never needs the global
+  write lease and does not hold back reads behind a running download. Settings
+  polls the state once a second while a pass runs.
+  Until the startup pass finishes, `GET /api/v1/cache/chapters` and the 60-second
+  sweep see the pre-restart accounting. That sweep evicts least-recently-used
+  chapters above the soft limit, allowing a five-minute grace period. Page reads and whole-download packaging
+  hold a global read lease and per-chapter read lease; refresh takes that
+  chapter's write lease, and manual clear takes the global write lease before
+  removing page rows and derived assets. Clearing preserves page count and
   reading progress, resets `pages_analyzed_at`, and advances each affected
   chapter's `cacheRevision`, returned with `GET /api/v1/chapter/{id}/pages`.
   `chapter_cache_state` splits each chapter's bytes into page rows, remote
@@ -2215,18 +2205,19 @@ settings page's own tabs. The settings page shows the admin account and
 all management controls; there is no Users page or role-dependent UI. The
 System section lists the cover cache above the chapter-page cache: the cover
 cache shows cached entries, its entry cap and usage plus a confirmed clear,
-while the chapter-page cache shows its automatic LRU budget, usage, last error
-and a confirmed whole-cache clear; the chapter-page cache also shows the
-reconciliation status, progress, start and cancel controls, and a download
-queue summary that warns while downloads are active during reconciliation.
-Global and per-source clear are disabled while reconciliation is running or its
-status is unknown. The chapter-page cache's per-source usage
+while the chapter-page cache shows its automatic LRU budget, usage, last error,
+the state of the cache reconciliation with start and cancel buttons,
+a download queue summary while downloads are active or failed,
+and a confirmed whole-cache clear. The chapter-page cache's per-source usage
 and per-source clear live in a "By source" disclosure that starts collapsed. The reader
 appends each page's `cacheRevision` to visible image and preload URLs, and
 revalidates the page list on chapter entry so a cache clear cannot leave the
 reader pointing at stale image bytes. The downloads page clears finished and
 failed entries from its list by refetching the server snapshot; the downloaded
-product and offline reading remain available. Manga chapter actions can
+product and offline reading remain available. It groups the list on the client:
+running first, then failed, queued with paused, and finished, with buttons that
+show one group; rows are drawn 50 at a time, while Select all covers the whole
+shown group. Manga chapter actions can
 explicitly remove only chapters whose download is finished, individually or
 from the batch action menu, and confirm that their server files will be
 removed. The reader uses positive known page dimensions (populated during
@@ -2236,8 +2227,7 @@ pages get no forced ratio, and paged mode keeps its fixed viewport.
 The authenticated SSE connection uses route-owned leases: `AppLayout` owns it
 for normal pages, while `ReaderCore` owns it for the full-screen reader outside
 that layout. Both routes subscribe to cache invalidation; a finished download
-invalidates that chapter's page query and cache-usage stats, a terminal
-reconcile invalidates chapter views and cache stats once per run, while an SSE
+invalidates that chapter's page query and cache-usage stats, while an SSE
 snapshot or reconnect invalidates all chapter page queries and cache stats so
 resumed image/preload URLs receive current `cacheRevision`. Progress events do
 not refetch page queries.

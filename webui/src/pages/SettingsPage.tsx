@@ -22,7 +22,6 @@ import {
 	useApiKeys,
 	useBackupFiles,
 	useCategories,
-	useChapterCacheReconcileStatus,
 	useChapterCacheStats,
 	useClearChapterCache,
 	useClearCoverCache,
@@ -95,10 +94,7 @@ import {
 import { chapterCacheLimitBytes } from './settings/chapterCache';
 import { ChapterCacheReconcile } from './settings/ChapterCacheReconcile';
 import { ChapterCacheSources } from './settings/ChapterCacheSources';
-import {
-	isReconcileClearBlocked,
-	isReconcileRunning
-} from './settings/chapterCacheReconcileModel';
+import { DownloadQueueSummary } from './settings/DownloadQueueSummary';
 import { ExcludedCategoriesSetting } from './settings/ExcludedCategoriesSetting';
 import { SettingsLayout, SETTINGS_GROUPS } from './settings/SettingsLayout';
 import { SkippedItems } from './settings/SkippedItems';
@@ -356,9 +352,6 @@ function ChapterCacheSection() {
 	const settings = useServerSettings();
 	const save = useSaveServerSettings();
 	const stats = useChapterCacheStats();
-	const reconcile = useChapterCacheReconcileStatus();
-	const reconciling = isReconcileRunning(reconcile.data);
-	const clearBlocked = isReconcileClearBlocked(reconcile.data);
 	const clear = useClearChapterCache();
 	const clearSource = useClearSourceChapterCache();
 	const [clearConfirm, setClearConfirm] = useState(false);
@@ -411,6 +404,7 @@ function ChapterCacheSection() {
 	return (
 		<Section title={t('settings.chapterCacheTitle')} desc={t('settings.chapterCacheDesc')}>
 			<ChapterCacheReconcile />
+			<DownloadQueueSummary />
 			{settings.isPending || stats.isPending ? (
 				<Skeleton height={48} />
 			) : settings.isError || stats.isError || !settings.data || !stats.data ? (
@@ -464,33 +458,18 @@ function ChapterCacheSection() {
 							})}
 						</p>
 					)}
-					{reconciling && (
-						<p className="settings-reconcile__hint">
-							{t('settings.chapterCacheReconcileStatsHint')}
-						</p>
-					)}
 					{stats.data?.lastError && (
 						<p className="settings-backup__warn">
 							{t('settings.chapterCacheError', { error: stats.data.lastError })}
 						</p>
 					)}
-					{clearBlocked && (
-						<p className="settings-reconcile__hint">
-							{t('settings.chapterCacheReconcileClearHint')}
-						</p>
-					)}
-					<Button
-						variant="danger"
-						disabled={clear.isPending || clearBlocked}
-						onClick={() => setClearConfirm(true)}
-					>
+					<Button variant="danger" disabled={clear.isPending} onClick={() => setClearConfirm(true)}>
 						{t('settings.clearChapterCache')}
 					</Button>
 					{stats.data && (
 						<ChapterCacheSources
 							sources={stats.data.sources}
 							clearing={clearSource.isPending}
-							disabled={clearBlocked}
 							onClear={setSourceConfirm}
 						/>
 					)}
@@ -507,12 +486,7 @@ function ChapterCacheSection() {
 						<Button disabled={clear.isPending} onClick={() => setClearConfirm(false)}>
 							{t('common.cancel')}
 						</Button>
-						<Button
-							variant="danger"
-							loading={clear.isPending}
-							disabled={clearBlocked}
-							onClick={() => void clearCache()}
-						>
+						<Button variant="danger" loading={clear.isPending} onClick={() => void clearCache()}>
 							{t('settings.clearChapterCache')}
 						</Button>
 					</>
@@ -534,7 +508,6 @@ function ChapterCacheSection() {
 						<Button
 							variant="danger"
 							loading={clearSource.isPending}
-							disabled={clearBlocked}
 							onClick={() => {
 								if (sourceConfirm !== null) void clearSourceCache(sourceConfirm);
 							}}

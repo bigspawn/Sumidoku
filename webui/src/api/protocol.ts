@@ -1,4 +1,3 @@
-import type { ReconcileStatus } from './types';
 import type {
 	ApiError,
 	Download,
@@ -41,7 +40,6 @@ export type EventSnapshot = {
 	running: boolean;
 	downloads: Download[];
 	updateSummary: UpdateSummary;
-	reconcile: ReconcileStatus;
 };
 
 export type UpdateJobStatus = 'pending' | 'running' | 'complete' | 'failed' | 'skipped';

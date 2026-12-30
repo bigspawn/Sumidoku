@@ -11,7 +11,7 @@ use image::ImageReader;
 use serde_json::json;
 use std::io::Cursor;
 use std::time::{Duration, Instant};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 // 1x1 transparent PNG, the upstream image-host payload for the processor path
 const PNG: &[u8] = &[

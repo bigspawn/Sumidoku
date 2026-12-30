@@ -12,8 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use sumidoku_server::{build_app_with_state, db};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 struct Upstream {
 	port: u16,
@@ -231,8 +230,7 @@ async fn remote_chapter_at(port: u16) -> (TestApp, i64) {
 	let app = build_app(base_config(&tmp))
 		.await
 		.expect("restart fixture app");
-	let t = TestApp::new(app, tmp, db_path);
-	(t, chapter_id)
+	(TestApp::new(app, tmp, db_path), chapter_id)
 }
 
 fn tree_bytes(path: &Path) -> u64 {
@@ -878,61 +876,6 @@ async fn source_scoped_clear_only_evicts_that_source() {
 }
 
 #[tokio::test]
-async fn reconcile_failure_is_background_and_health_still_serves() {
-	let (logs, _guard) = common::capture_logs();
-	let tmp = tempfile::tempdir().expect("tempdir");
-	let config = base_config(&tmp);
-	{
-		let pool = db::create_pool(&config.database_url).await.expect("seed pool");
-		let source: i64 = sqlx::query_scalar("SELECT id FROM source WHERE key = 'local.local'")
-			.fetch_one(&pool)
-			.await
-			.expect("local source");
-		let manga: i64 = sqlx::query_scalar(
-			"INSERT INTO manga(source_id, key, title) VALUES (?, 'reconcile-failure', 'Failure') RETURNING id",
-		)
-		.bind(source)
-		.fetch_one(&pool)
-		.await
-		.expect("manga");
-		sqlx::query("INSERT INTO chapter(manga_id, key, page_count) VALUES (?, 'ch', 0)")
-			.bind(manga)
-			.execute(&pool)
-			.await
-			.expect("chapter");
-		sqlx::query("DROP TABLE chapter_cache_state")
-			.execute(&pool)
-			.await
-			.expect("drop cache state table");
-		pool.close().await;
-	}
-	let (app, state) = build_app_with_state(config)
-		.await
-		.expect("reconcile failure must not fail build_app");
-	let (status, body) = request(&app, "GET", "/health", None).await;
-	assert_eq!(status, StatusCode::OK);
-	assert_eq!(body["status"], "ok");
-	state.wait_for_startup_reconcile().await;
-	let (status, body) = request(&app, "GET", "/api/v1/cache/chapters/reconcile", None).await;
-	assert_eq!(status, StatusCode::OK);
-	assert_eq!(body["status"], "failed");
-	assert!(
-		body["error"]
-			.as_str()
-			.is_some_and(|error| error.contains("chapter cache reconciliation failed")),
-		"failure status must carry the job error: {body}"
-	);
-	assert!(body["result"].is_null());
-	assert!(body["finishedAt"].as_i64().is_some());
-	assert!(body["durationMs"].as_i64().is_some());
-	let text = common::wait_for_log(&logs, "chapter cache reconciliation failed").await;
-	assert!(
-		text.contains("chapter cache reconciliation failed"),
-		"reconcile error must be logged as a warning: {text}"
-	);
-}
-
-#[tokio::test]
 async fn startup_cache_reconciliation_runs_after_build_app_returns() {
 	let t = test_app().await;
 	let pool = connect_db(&t.db_path).await;
@@ -978,4 +921,66 @@ async fn startup_cache_reconciliation_runs_after_build_app_returns() {
 		assert!(Instant::now() < deadline, "background reconcile did not clear stale bytes: {stats}");
 		tokio::time::sleep(Duration::from_millis(50)).await;
 	}
+}
+
+#[tokio::test]
+async fn manual_recount_reports_its_result_and_its_failure() {
+	const PATH: &str = "/api/v1/cache/chapters/reconcile";
+	async fn finished(app: &axum::Router) -> serde_json::Value {
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
+			let (status, body) = request(app, "GET", PATH, None).await;
+			assert_eq!(status, StatusCode::OK);
+			if body["status"] != "running" {
+				return body;
+			}
+			assert!(Instant::now() < deadline, "reconciliation did not finish: {body}");
+			tokio::time::sleep(Duration::from_millis(20)).await;
+		}
+	}
+	let t = test_app().await;
+	register_example_manga(&t.app).await;
+	assert_eq!(finished(&t.app).await["status"], "completed", "the startup pass is reported too");
+	let pool = connect_db(&t.db_path).await;
+	sqlx::query(
+		"INSERT INTO chapter_cache_state (chapter_id, bytes, page_bytes, accessed_at) SELECT min(id), 999999, 999999, 1 FROM chapter",
+	)
+	.execute(&pool)
+	.await
+	.expect("stale state");
+
+	let (status, _) = request(&t.app, "POST", PATH, None).await;
+	assert_eq!(status, StatusCode::OK);
+	let done = finished(&t.app).await;
+	assert_eq!((&done["status"], &done["processed"], &done["total"]), (&"completed".into(), &1.into(), &1.into()));
+	let (_, stats) = request(&t.app, "GET", "/api/v1/cache/chapters", None).await;
+	assert_eq!(stats["usedBytes"], 0);
+
+	sqlx::query("DROP TABLE chapter_cache_state").execute(&pool).await.expect("break the cache table");
+	request(&t.app, "POST", PATH, None).await;
+	let failed = finished(&t.app).await;
+	assert_eq!(failed["status"], "failed");
+	assert!(failed["error"].as_str().is_some_and(|error| !error.is_empty()), "{failed}");
+}
+
+#[tokio::test]
+async fn reconcile_cancel_is_a_no_op_when_no_pass_is_active() {
+	const PATH: &str = "/api/v1/cache/chapters/reconcile";
+	let t = test_app().await;
+	register_example_manga(&t.app).await;
+	let deadline = Instant::now() + Duration::from_secs(10);
+	loop {
+		let (status, body) = request(&t.app, "GET", PATH, None).await;
+		assert_eq!(status, StatusCode::OK);
+		if body["status"] != "running" {
+			assert_eq!(body["status"], "completed");
+			break;
+		}
+		assert!(Instant::now() < deadline, "startup reconciliation did not finish: {body}");
+		tokio::time::sleep(Duration::from_millis(20)).await;
+	}
+	let (status, after) = request(&t.app, "POST", "/api/v1/cache/chapters/reconcile/cancel", None).await;
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!(after["status"], "completed");
+	assert_eq!(after["cancelRequested"], false);
 }

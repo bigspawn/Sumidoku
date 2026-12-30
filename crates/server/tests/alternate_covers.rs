@@ -17,7 +17,7 @@ use common::{
 };
 use serde_json::json;
 use std::sync::{Arc, Mutex};
-use common::build_app_ready as build_app;
+use sumidoku_server::build_app;
 
 // each of the three alternates returns different bytes so assertions can tell which was fetched; the server does not validate image bytes
 const PNG_ONE: &[u8] = b"fake-png-one";
