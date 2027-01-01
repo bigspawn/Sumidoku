@@ -779,7 +779,7 @@ pub fn get_image(ctx: &mut impl Ctx, rid: Rid) -> FFIResult {
 		.with_guessed_format()
 		.ok()
 		.and_then(|r| r.decode().ok())
-		.map(|img| img.to_rgba8())
+		.map(|img| img.into_rgba8())
 	else {
 		return Result::NotAnImage.into();
 	};

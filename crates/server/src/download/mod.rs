@@ -19,7 +19,7 @@ use tokio::task::JoinSet;
 /// Per-chapter retry cap (first attempt not counted), backoff 2/4/8s
 const MAX_CHAPTER_RETRIES: u32 = 3;
 /// Parallel page-image cap within a chapter
-const PAGE_CONCURRENCY: usize = 2;
+const PAGE_CONCURRENCY: usize = 5;
 
 pub const AUTO_DOWNLOAD_NEW_CHAPTERS: &str = "auto_download_new_chapters";
 pub const AUTO_DOWNLOAD_LIMIT: &str = "auto_download_limit";

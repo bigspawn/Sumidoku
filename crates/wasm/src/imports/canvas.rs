@@ -606,7 +606,7 @@ pub(crate) fn decode_image(data: &[u8]) -> Option<ImageData> {
 		.ok()?
 		.decode()
 		.ok()?
-		.to_rgba8();
+		.into_rgba8();
 	let (width, height) = rgba.dimensions();
 	Some(ImageData::from_rgba8(rgba.into_raw(), width, height))
 }

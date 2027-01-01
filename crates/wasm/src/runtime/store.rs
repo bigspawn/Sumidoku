@@ -28,7 +28,11 @@ impl ImageData {
 	pub fn encode_png(&self) -> Option<Vec<u8>> {
 		use image::ImageEncoder;
 		let mut png = Vec::new();
-		let encoder = image::codecs::png::PngEncoder::new(&mut png);
+		let encoder = image::codecs::png::PngEncoder::new_with_quality(
+			&mut png,
+			image::codecs::png::CompressionType::Fast,
+			image::codecs::png::FilterType::Paeth,
+		);
 		encoder
 			.write_image(
 				&self.data,
