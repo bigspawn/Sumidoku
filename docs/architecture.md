@@ -51,8 +51,8 @@ no alias is derived from migration text.
   `api/backup.rs`).
   One gzip `CompressionLayer` wraps the router and the web UI fallback inside
   the trace layer, with a predicate that compresses only a `Content-Type`
-  allowlist (JSON, HTML, CSS, JavaScript, SVG, web manifest) above 1024 bytes;
-  an allowlist keeps chapter files, backups, images and the NDJSON/SSE streams
+  allowlist (JSON, HTML, CSS, JavaScript, SVG, web manifest) at 1024 bytes or
+  more; an allowlist keeps chapter files, backups, raster images and the NDJSON/SSE streams
   uncompressed so they keep `Content-Length` and stream line by line instead of
   being held back.
   `GET /api/v1/sources/{id}/home` (`api/mod.rs:get_home`) returns the Aidoku
@@ -1964,6 +1964,10 @@ falling back to the embedded face when no match exists. Canvas RIDs follow
 the normal `destroy` lifecycle, and the host
 consumes them eagerly wherever a result must outlive the actor call:
 `SourceHandle::take_page_image` encodes an image rid to PNG and drops it.
+The one exception is the encoded copy `get_image_data` hands to
+`ImageRef::data()` (`runtime/store.rs:ImageCopy`): the guest's `read_buffer`
+never calls `destroy`, so `imports/std.rs:read_buffer` frees that rid itself
+once a full read has copied every byte into guest memory.
 The `std` host's `parse_date` (`imports/std.rs`) follows Swift's
 DateFormatter as AidokuRunner drives it: the format string is translated
 token-wise (including `'…'` quoted literals, `S` fractional seconds and
